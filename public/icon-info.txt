@@ -1,0 +1,3 @@
+<!-- Placeholder icon info -->
+<!-- You can add your own icon.png and icon.ico files here -->
+<!-- Recommended sizes: icon.png (512x512), icon.ico (256x256) -->
