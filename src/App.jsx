@@ -3,6 +3,8 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import FeedView from './pages/FeedView';
 import DetailView from './pages/DetailView';
 import SettingsView from './pages/SettingsView';
+import CollectionsView from './pages/CollectionsView';
+import CollectionDetailView from './pages/CollectionDetailView';
 
 function App() {
   const [theme, setTheme] = useState('light');
@@ -35,6 +37,8 @@ function App() {
           <Route path="/" element={<FeedView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/resource/:id" element={<DetailView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/settings" element={<SettingsView theme={theme} toggleTheme={toggleTheme} />} />
+          <Route path="/collections" element={<CollectionsView theme={theme} toggleTheme={toggleTheme} />} />
+          <Route path="/collection/:id" element={<CollectionDetailView theme={theme} toggleTheme={toggleTheme} />} />
         </Routes>
       </div>
     </Router>

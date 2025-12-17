@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Play, Check, Trash2, BookOpen, Film, Book, FileText, Folder } from 'lucide-react';
+import { Play, Check, Trash2, BookOpen, Film, Book, FileText, Folder, Image as ImageIcon } from 'lucide-react';
 
 const ResourceCard = ({ resource, onDelete, onUpdateStatus }) => {
   const navigate = useNavigate();
+  const [imageError, setImageError] = useState(false);
 
   const getCategoryIcon = (category) => {
     switch (category) {
@@ -69,6 +70,26 @@ const ResourceCard = ({ resource, onDelete, onUpdateStatus }) => {
       className="card p-6 cursor-pointer hover:-translate-y-1"
       onClick={() => navigate(`/resource/${resource.id}`)}
     >
+      {/* Thumbnail */}
+      {resource.thumbnail_url && !imageError && (
+        <div className="mb-4 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700">
+          <img 
+            src={resource.thumbnail_url} 
+            alt={resource.title}
+            className="w-full h-40 object-cover"
+            loading="lazy"
+            onError={() => setImageError(true)}
+          />
+        </div>
+      )}
+      
+      {/* Placeholder if no thumbnail */}
+      {(!resource.thumbnail_url || imageError) && (
+        <div className="mb-4 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700 h-40 flex items-center justify-center">
+          <ImageIcon className="w-12 h-12 text-gray-400" />
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-start justify-between mb-3">
         <div className="flex items-start gap-3 flex-1">

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const ResourceDatabase = require('./database');
+const MetadataFetcher = require('./metadataFetcher');
 
 let mainWindow;
 let db;
@@ -97,6 +98,48 @@ function setupIPCHandlers() {
     return db.getStatistics();
   });
 
+  // Recommendations
+  ipcMain.handle('db:getRecommendations', (event, resourceId, limit) => {
+    return db.getRecommendations(resourceId, limit);
+  });
+
+  ipcMain.handle('db:getContinueLearning', (event, limit) => {
+    return db.getContinueLearning(limit);
+  });
+
+  // Collections
+  ipcMain.handle('db:getAllCollections', () => {
+    return db.getAllCollections();
+  });
+
+  ipcMain.handle('db:getCollectionById', (event, id) => {
+    return db.getCollectionById(id);
+  });
+
+  ipcMain.handle('db:createCollection', (event, name, description, color) => {
+    return db.createCollection(name, description, color);
+  });
+
+  ipcMain.handle('db:updateCollection', (event, id, updates) => {
+    return db.updateCollection(id, updates);
+  });
+
+  ipcMain.handle('db:deleteCollection', (event, id) => {
+    return db.deleteCollection(id);
+  });
+
+  ipcMain.handle('db:addResourceToCollection', (event, collectionId, resourceId) => {
+    return db.addResourceToCollection(collectionId, resourceId);
+  });
+
+  ipcMain.handle('db:removeResourceFromCollection', (event, collectionId, resourceId) => {
+    return db.removeResourceFromCollection(collectionId, resourceId);
+  });
+
+  ipcMain.handle('db:getCollectionsForResource', (event, resourceId) => {
+    return db.getCollectionsForResource(resourceId);
+  });
+
   // Settings
   ipcMain.handle('db:getSetting', (event, key) => {
     return db.getSetting(key);
@@ -160,5 +203,10 @@ function setupIPCHandlers() {
   // App operations
   ipcMain.handle('app:getVersion', () => {
     return app.getVersion();
+  });
+
+  // Metadata fetching
+  ipcMain.handle('metadata:fetch', async (event, url) => {
+    return await MetadataFetcher.fetchMetadata(url);
   });
 }

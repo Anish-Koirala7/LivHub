@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Settings as SettingsIcon, Moon, Sun } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder } from 'lucide-react';
 import SearchBar from '../components/SearchBar';
 import CategoryFilter from '../components/CategoryFilter';
 import ResourceCard from '../components/ResourceCard';
@@ -10,6 +10,7 @@ const FeedView = ({ theme, toggleTheme }) => {
   const navigate = useNavigate();
   const [resources, setResources] = useState([]);
   const [filteredResources, setFilteredResources] = useState([]);
+  const [continueLearning, setContinueLearning] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -17,6 +18,7 @@ const FeedView = ({ theme, toggleTheme }) => {
 
   useEffect(() => {
     loadResources();
+    loadContinueLearning();
   }, []);
 
   useEffect(() => {
@@ -32,6 +34,15 @@ const FeedView = ({ theme, toggleTheme }) => {
       console.error('Error loading resources:', error);
     }
     setLoading(false);
+  };
+
+  const loadContinueLearning = async () => {
+    try {
+      const data = await window.electronAPI.getContinueLearning(3);
+      setContinueLearning(data || []);
+    } catch (error) {
+      console.error('Error loading continue learning:', error);
+    }
   };
 
   const filterResources = () => {
@@ -68,13 +79,14 @@ const FeedView = ({ theme, toggleTheme }) => {
     try {
       const resource = resources.find(r => r.id === id);
       await window.electronAPI.updateResource(id, {
-        ...resource,
         status,
         progress: status === 'completed' ? 100 : resource.progress
       });
       loadResources();
+      loadContinueLearning();
     } catch (error) {
       console.error('Error updating status:', error);
+      alert('Failed to update status');
     }
   };
 
@@ -93,6 +105,13 @@ const FeedView = ({ theme, toggleTheme }) => {
               ResourceHub
             </h1>
             <div className="flex items-center gap-2">
+              <button
+                onClick={() => navigate('/collections')}
+                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                title="Collections"
+              >
+                <Folder className="w-5 h-5" />
+              </button>
               <button
                 onClick={toggleTheme}
                 className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
@@ -132,6 +151,30 @@ const FeedView = ({ theme, toggleTheme }) => {
           onChange={setSelectedCategory}
         />
       </div>
+
+      {/* Continue Learning Section */}
+      {continueLearning.length > 0 && selectedCategory === 'all' && !searchQuery && (
+        <div className="max-w-7xl mx-auto px-6 pb-4">
+          <div className="card p-6">
+            <div className="flex items-center gap-2 mb-4">
+              <PlayCircle className="w-5 h-5 text-primary-500" />
+              <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+                Continue Learning
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {continueLearning.map((resource) => (
+                <ResourceCard
+                  key={resource.id}
+                  resource={resource}
+                  onDelete={handleDeleteResource}
+                  onUpdateStatus={handleUpdateStatus}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Resources Grid */}
       <main className="max-w-7xl mx-auto px-6 pb-8">

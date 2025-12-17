@@ -17,6 +17,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Statistics
   getStatistics: () => ipcRenderer.invoke('db:getStatistics'),
   
+  // Recommendations
+  getRecommendations: (resourceId, limit) => ipcRenderer.invoke('db:getRecommendations', resourceId, limit),
+  getContinueLearning: (limit) => ipcRenderer.invoke('db:getContinueLearning', limit),
+  
+  // Collections
+  getAllCollections: () => ipcRenderer.invoke('db:getAllCollections'),
+  getCollectionById: (id) => ipcRenderer.invoke('db:getCollectionById', id),
+  createCollection: (name, description, color) => ipcRenderer.invoke('db:createCollection', name, description, color),
+  updateCollection: (id, updates) => ipcRenderer.invoke('db:updateCollection', id, updates),
+  deleteCollection: (id) => ipcRenderer.invoke('db:deleteCollection', id),
+  addResourceToCollection: (collectionId, resourceId) => ipcRenderer.invoke('db:addResourceToCollection', collectionId, resourceId),
+  removeResourceFromCollection: (collectionId, resourceId) => ipcRenderer.invoke('db:removeResourceFromCollection', collectionId, resourceId),
+  getCollectionsForResource: (resourceId) => ipcRenderer.invoke('db:getCollectionsForResource', resourceId),
+  
   // Settings
   getSetting: (key) => ipcRenderer.invoke('db:getSetting', key),
   setSetting: (key, value) => ipcRenderer.invoke('db:setSetting', key, value),
@@ -28,6 +42,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // File operations
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   selectFile: () => ipcRenderer.invoke('dialog:selectFile'),
+  
+  // Metadata operations
+  fetchMetadata: (url) => ipcRenderer.invoke('metadata:fetch', url),
   
   // App operations
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),

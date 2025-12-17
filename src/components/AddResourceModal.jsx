@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Link as LinkIcon, File, FolderOpen } from 'lucide-react';
+import { X, Link as LinkIcon, File, FolderOpen, Sparkles } from 'lucide-react';
 import Button from './Button';
 
 const AddResourceModal = ({ onClose, onSuccess }) => {
@@ -12,13 +12,36 @@ const AddResourceModal = ({ onClose, onSuccess }) => {
     notes: '',
     status: 'want_to_start',
     progress: 0,
+    thumbnail_url: '',
   });
 
   const [loading, setLoading] = useState(false);
+  const [fetchingMetadata, setFetchingMetadata] = useState(false);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const handleFetchMetadata = async () => {
+    if (!formData.source_path || formData.source_type !== 'url') return;
+
+    setFetchingMetadata(true);
+    try {
+      const metadata = await window.electronAPI.fetchMetadata(formData.source_path);
+      
+      if (metadata) {
+        setFormData(prev => ({
+          ...prev,
+          title: prev.title || metadata.title,
+          thumbnail_url: metadata.thumbnail || prev.thumbnail_url,
+          notes: prev.notes || metadata.description,
+        }));
+      }
+    } catch (error) {
+      console.error('Error fetching metadata:', error);
+    }
+    setFetchingMetadata(false);
   };
 
   const handleSelectFile = async () => {
@@ -180,6 +203,7 @@ const AddResourceModal = ({ onClose, onSuccess }) => {
                     name="source_path"
                     value={formData.source_path}
                     onChange={handleChange}
+                    onBlur={formData.source_type === 'url' ? handleFetchMetadata : undefined}
                     placeholder={formData.source_type === 'url' ? 'https://...' : 'Select a file...'}
                     className="input pl-10"
                   />
@@ -195,7 +219,25 @@ const AddResourceModal = ({ onClose, onSuccess }) => {
                     Browse
                   </Button>
                 )}
+                {formData.source_type === 'url' && formData.source_path && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={handleFetchMetadata}
+                    disabled={fetchingMetadata}
+                    className="flex items-center gap-2"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {fetchingMetadata ? 'Fetching...' : 'Auto-fill'}
+                  </Button>
+                )}
               </div>
+              {fetchingMetadata && (
+                <p className="text-xs text-primary-600 dark:text-primary-400 mt-1 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 animate-pulse" />
+                  Fetching metadata from URL...
+                </p>
+              )}
             </div>
           )}
 

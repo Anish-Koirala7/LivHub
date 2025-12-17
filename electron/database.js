@@ -77,6 +77,29 @@ class ResourceDatabase {
       )
     `);
 
+    // Create collections table
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT,
+        color TEXT DEFAULT '#6366f1',
+        date_created TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // Create collection_resources relationship table
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS collection_resources (
+        collection_id INTEGER,
+        resource_id INTEGER,
+        date_added TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+        FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE,
+        PRIMARY KEY (collection_id, resource_id)
+      )
+    `);
+
     // Create settings table
     this.db.run(`
       CREATE TABLE IF NOT EXISTS settings (
@@ -163,16 +186,74 @@ class ResourceDatabase {
   updateResource(id, updates) {
     const { title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, tags } = updates;
     
-    const stmt = this.db.prepare(`
-      UPDATE resources 
-      SET title = ?, type = ?, source_type = ?, source_path = ?, thumbnail_url = ?, 
-          category = ?, status = ?, progress = ?, notes = ?, rating = ?, metadata = ?,
-          date_modified = datetime('now')
-      WHERE id = ?
-    `);
+    // Build dynamic UPDATE query with only provided fields
+    const fields = [];
+    const values = [];
     
-    stmt.run([title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, id]);
-    stmt.free();
+    if (title !== undefined) {
+      fields.push('title = ?');
+      values.push(title);
+    }
+    if (type !== undefined) {
+      fields.push('type = ?');
+      values.push(type);
+    }
+    if (source_type !== undefined) {
+      fields.push('source_type = ?');
+      values.push(source_type);
+    }
+    if (source_path !== undefined) {
+      fields.push('source_path = ?');
+      values.push(source_path);
+    }
+    if (thumbnail_url !== undefined) {
+      fields.push('thumbnail_url = ?');
+      values.push(thumbnail_url);
+    }
+    if (category !== undefined) {
+      fields.push('category = ?');
+      values.push(category);
+    }
+    if (status !== undefined) {
+      fields.push('status = ?');
+      values.push(status);
+    }
+    if (progress !== undefined) {
+      fields.push('progress = ?');
+      values.push(progress);
+    }
+    if (notes !== undefined) {
+      fields.push('notes = ?');
+      values.push(notes);
+    }
+    if (rating !== undefined) {
+      fields.push('rating = ?');
+      values.push(rating);
+    }
+    if (metadata !== undefined) {
+      fields.push('metadata = ?');
+      values.push(metadata);
+    }
+    
+    // Always update date_modified
+    fields.push("date_modified = datetime('now')");
+    
+    // Update completion date if status changed to completed
+    if (status === 'completed') {
+      fields.push("date_completed = datetime('now')");
+    } else if (status !== undefined && status !== 'completed') {
+      // Clear completion date if status changed from completed to something else
+      fields.push('date_completed = NULL');
+    }
+    
+    // Only execute if there are fields to update
+    if (fields.length > 0) {
+      values.push(id); // Add id at the end for WHERE clause
+      const query = `UPDATE resources SET ${fields.join(', ')} WHERE id = ?`;
+      const stmt = this.db.prepare(query);
+      stmt.run(values);
+      stmt.free();
+    }
     
     // Update tags
     if (tags !== undefined) {
@@ -185,13 +266,6 @@ class ResourceDatabase {
       if (tags.length > 0) {
         this.addTagsToResource(id, tags);
       }
-    }
-    
-    // Update completion date if status changed to completed
-    if (status === 'completed') {
-      const compStmt = this.db.prepare("UPDATE resources SET date_completed = datetime('now') WHERE id = ?");
-      compStmt.run([id]);
-      compStmt.free();
     }
     
     this.saveDatabase();
@@ -366,6 +440,217 @@ class ResourceDatabase {
         this.createResource(res);
       });
     }
+  }
+
+  // Get recommendations based on resource ID
+  getRecommendations(resourceId, limit = 5) {
+    const resource = this.getResourceById(resourceId);
+    if (!resource) return [];
+
+    // Get tags for this resource
+    const tags = resource.tags ? resource.tags.split(',').map(t => t.trim()) : [];
+    
+    if (tags.length === 0) {
+      // No tags, return recent resources in same category
+      const stmt = this.db.prepare(`
+        SELECT r.*, GROUP_CONCAT(t.name) as tags
+        FROM resources r
+        LEFT JOIN resource_tags rt ON r.id = rt.resource_id
+        LEFT JOIN tags t ON rt.tag_id = t.id
+        WHERE r.id != ? AND r.category = ?
+        GROUP BY r.id
+        ORDER BY r.date_added DESC
+        LIMIT ?
+      `);
+      stmt.bind([resourceId, resource.category, limit]);
+      const recommendations = [];
+      while (stmt.step()) {
+        recommendations.push(stmt.getAsObject());
+      }
+      stmt.free();
+      return recommendations;
+    }
+
+    // Get all resources with similar tags
+    const placeholders = tags.map(() => '?').join(',');
+    const query = `
+      SELECT r.*, GROUP_CONCAT(DISTINCT t.name) as tags,
+             COUNT(DISTINCT rt.tag_id) as tag_matches
+      FROM resources r
+      LEFT JOIN resource_tags rt ON r.id = rt.resource_id
+      LEFT JOIN tags t ON rt.tag_id = t.id
+      WHERE r.id != ? 
+        AND rt.tag_id IN (
+          SELECT id FROM tags WHERE name IN (${placeholders})
+        )
+      GROUP BY r.id
+      ORDER BY tag_matches DESC, r.rating DESC, r.date_added DESC
+      LIMIT ?
+    `;
+    
+    const stmt = this.db.prepare(query);
+    stmt.bind([resourceId, ...tags, limit]);
+    const recommendations = [];
+    while (stmt.step()) {
+      recommendations.push(stmt.getAsObject());
+    }
+    stmt.free();
+    
+    return recommendations;
+  }
+
+  // Get "continue learning" suggestions (in-progress resources)
+  getContinueLearning(limit = 5) {
+    const stmt = this.db.prepare(`
+      SELECT r.*, GROUP_CONCAT(t.name) as tags
+      FROM resources r
+      LEFT JOIN resource_tags rt ON r.id = rt.resource_id
+      LEFT JOIN tags t ON rt.tag_id = t.id
+      WHERE r.status = 'in_progress'
+      GROUP BY r.id
+      ORDER BY r.date_modified DESC
+      LIMIT ?
+    `);
+    stmt.bind([limit]);
+    const resources = [];
+    while (stmt.step()) {
+      resources.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return resources;
+  }
+
+  // Collection operations
+  getAllCollections() {
+    const stmt = this.db.prepare(`
+      SELECT c.*, COUNT(cr.resource_id) as resource_count
+      FROM collections c
+      LEFT JOIN collection_resources cr ON c.id = cr.collection_id
+      GROUP BY c.id
+      ORDER BY c.date_created DESC
+    `);
+    const collections = [];
+    while (stmt.step()) {
+      collections.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return collections;
+  }
+
+  getCollectionById(id) {
+    const stmt = this.db.prepare('SELECT * FROM collections WHERE id = ?');
+    stmt.bind([id]);
+    let collection = null;
+    if (stmt.step()) {
+      collection = stmt.getAsObject();
+    }
+    stmt.free();
+
+    if (collection) {
+      // Get resources in this collection
+      const resStmt = this.db.prepare(`
+        SELECT r.*, GROUP_CONCAT(t.name) as tags
+        FROM resources r
+        INNER JOIN collection_resources cr ON r.id = cr.resource_id
+        LEFT JOIN resource_tags rt ON r.id = rt.resource_id
+        LEFT JOIN tags t ON rt.tag_id = t.id
+        WHERE cr.collection_id = ?
+        GROUP BY r.id
+        ORDER BY cr.date_added DESC
+      `);
+      resStmt.bind([id]);
+      const resources = [];
+      while (resStmt.step()) {
+        resources.push(resStmt.getAsObject());
+      }
+      resStmt.free();
+      collection.resources = resources;
+    }
+
+    return collection;
+  }
+
+  createCollection(name, description, color = '#6366f1') {
+    const stmt = this.db.prepare(
+      'INSERT INTO collections (name, description, color) VALUES (?, ?, ?)'
+    );
+    stmt.run([name, description, color]);
+    const id = this.db.exec('SELECT last_insert_rowid() as id')[0].values[0][0];
+    stmt.free();
+    this.saveDatabase();
+    return this.getCollectionById(id);
+  }
+
+  updateCollection(id, updates) {
+    const { name, description, color } = updates;
+    const fields = [];
+    const values = [];
+
+    if (name !== undefined) {
+      fields.push('name = ?');
+      values.push(name);
+    }
+    if (description !== undefined) {
+      fields.push('description = ?');
+      values.push(description);
+    }
+    if (color !== undefined) {
+      fields.push('color = ?');
+      values.push(color);
+    }
+
+    if (fields.length > 0) {
+      values.push(id);
+      const stmt = this.db.prepare(
+        `UPDATE collections SET ${fields.join(', ')} WHERE id = ?`
+      );
+      stmt.run(values);
+      stmt.free();
+      this.saveDatabase();
+    }
+
+    return this.getCollectionById(id);
+  }
+
+  deleteCollection(id) {
+    const stmt = this.db.prepare('DELETE FROM collections WHERE id = ?');
+    stmt.run([id]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  addResourceToCollection(collectionId, resourceId) {
+    const stmt = this.db.prepare(
+      'INSERT OR IGNORE INTO collection_resources (collection_id, resource_id) VALUES (?, ?)'
+    );
+    stmt.run([collectionId, resourceId]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  removeResourceFromCollection(collectionId, resourceId) {
+    const stmt = this.db.prepare(
+      'DELETE FROM collection_resources WHERE collection_id = ? AND resource_id = ?'
+    );
+    stmt.run([collectionId, resourceId]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  getCollectionsForResource(resourceId) {
+    const stmt = this.db.prepare(`
+      SELECT c.*
+      FROM collections c
+      INNER JOIN collection_resources cr ON c.id = cr.collection_id
+      WHERE cr.resource_id = ?
+    `);
+    stmt.bind([resourceId]);
+    const collections = [];
+    while (stmt.step()) {
+      collections.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return collections;
   }
 
   close() {
