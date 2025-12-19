@@ -12,6 +12,18 @@ const CollectionDetailView = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  // Handle Esc to go back to collections list
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !showAddModal) {
+        navigate('/collections');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [navigate, showAddModal]);
+
   useEffect(() => {
     loadCollection();
     loadAllResources();

@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Play, Check, Trash2, BookOpen, Film, Book, FileText, Folder, Image as ImageIcon } from 'lucide-react';
+import { Play, Check, Trash2, BookOpen, Film, Book, FileText, Folder, Image as ImageIcon, Calendar, Star } from 'lucide-react';
 
 const ResourceCard = ({ resource, onDelete, onUpdateStatus }) => {
   const navigate = useNavigate();
   const [imageError, setImageError] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
 
   const getCategoryIcon = (category) => {
     switch (category) {
@@ -58,18 +59,40 @@ const ResourceCard = ({ resource, onDelete, onUpdateStatus }) => {
 
   const handleDelete = (e) => {
     e.stopPropagation();
-    if (confirm('Are you sure you want to delete this resource?')) {
-      onDelete(resource.id);
-    }
+    onDelete(resource.id);
   };
 
   const tags = resource.tags ? resource.tags.split(',').filter(t => t) : [];
 
   return (
     <div 
-      className="card p-6 cursor-pointer hover:-translate-y-1"
+      className="card p-6 cursor-pointer hover:-translate-y-1 relative group"
       onClick={() => navigate(`/resource/${resource.id}`)}
+      onMouseEnter={() => setShowPreview(true)}
+      onMouseLeave={() => setShowPreview(false)}
     >
+      {/* Hover Preview Tooltip */}
+      {showPreview && resource.notes && (
+        <div className="absolute -top-2 left-0 right-0 bg-gray-900 text-white text-sm p-4 rounded-lg shadow-xl z-50 transform -translate-y-full animate-fade-in max-w-md">
+          <div className="flex items-center gap-2 mb-2">
+            {resource.rating > 0 && (
+              <div className="flex items-center gap-1">
+                <Star className="w-4 h-4 text-yellow-400 fill-yellow-400" />
+                <span className="text-yellow-400">{resource.rating}/5</span>
+              </div>
+            )}
+            {resource.date_added && (
+              <div className="flex items-center gap-1 text-gray-400">
+                <Calendar className="w-4 h-4" />
+                <span className="text-xs">{new Date(resource.date_added).toLocaleDateString()}</span>
+              </div>
+            )}
+          </div>
+          <p className="line-clamp-3">{resource.notes}</p>
+          <div className="absolute bottom-0 left-1/2 transform -translate-x-1/2 translate-y-1/2 w-0 h-0 border-8 border-transparent border-t-gray-900" />
+        </div>
+      )}
+
       {/* Thumbnail */}
       {resource.thumbnail_url && !imageError && (
         <div className="mb-4 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700">

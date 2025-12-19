@@ -123,6 +123,20 @@ class ResourceDatabase {
       )
     `);
 
+    // Create goals table for tracking learning goals
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS goals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        target INTEGER NOT NULL,
+        period TEXT NOT NULL,
+        start_date TEXT DEFAULT CURRENT_TIMESTAMP,
+        end_date TEXT,
+        completed INTEGER DEFAULT 0,
+        active INTEGER DEFAULT 1
+      )
+    `);
+
     // Insert default settings
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'light')");
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultView', 'all')");
@@ -717,6 +731,111 @@ class ResourceDatabase {
     }
     stmt.free();
     return history;
+  }
+
+  // Goals Methods
+  createGoal(type, target, period) {
+    const stmt = this.db.prepare(
+      'INSERT INTO goals (type, target, period) VALUES (?, ?, ?)'
+    );
+    stmt.run([type, target, period]);
+    const id = this.db.exec('SELECT last_insert_rowid() as id')[0].values[0][0];
+    stmt.free();
+    this.saveDatabase();
+    return this.getGoalById(id);
+  }
+
+  getGoalById(id) {
+    const stmt = this.db.prepare('SELECT * FROM goals WHERE id = ?');
+    stmt.bind([id]);
+    let goal = null;
+    if (stmt.step()) {
+      goal = stmt.getAsObject();
+    }
+    stmt.free();
+    return goal;
+  }
+
+  getAllGoals() {
+    const stmt = this.db.prepare('SELECT * FROM goals ORDER BY active DESC, start_date DESC');
+    const goals = [];
+    while (stmt.step()) {
+      goals.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return goals;
+  }
+
+  updateGoal(id, updates) {
+    const { completed, active, end_date } = updates;
+    const fields = [];
+    const values = [];
+
+    if (completed !== undefined) {
+      fields.push('completed = ?');
+      values.push(completed);
+    }
+    if (active !== undefined) {
+      fields.push('active = ?');
+      values.push(active);
+    }
+    if (end_date !== undefined) {
+      fields.push('end_date = ?');
+      values.push(end_date);
+    }
+
+    if (fields.length > 0) {
+      values.push(id);
+      const stmt = this.db.prepare(`UPDATE goals SET ${fields.join(', ')} WHERE id = ?`);
+      stmt.run(values);
+      stmt.free();
+      this.saveDatabase();
+    }
+    return this.getGoalById(id);
+  }
+
+  deleteGoal(id) {
+    const stmt = this.db.prepare('DELETE FROM goals WHERE id = ?');
+    stmt.run([id]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  getGoalProgress(goalId) {
+    const goal = this.getGoalById(goalId);
+    if (!goal) return null;
+
+    const startDate = new Date(goal.start_date);
+    const now = new Date();
+
+    let count = 0;
+    if (goal.type === 'add_resources') {
+      const stmt = this.db.prepare(`
+        SELECT COUNT(*) as count FROM resources 
+        WHERE date_added >= ?
+      `);
+      stmt.bind([goal.start_date]);
+      if (stmt.step()) {
+        count = stmt.getAsObject().count;
+      }
+      stmt.free();
+    } else if (goal.type === 'complete_resources') {
+      const stmt = this.db.prepare(`
+        SELECT COUNT(*) as count FROM resources 
+        WHERE date_completed >= ?
+      `);
+      stmt.bind([goal.start_date]);
+      if (stmt.step()) {
+        count = stmt.getAsObject().count;
+      }
+      stmt.free();
+    }
+
+    return {
+      ...goal,
+      current: count,
+      progress: goal.target > 0 ? Math.min(Math.round((count / goal.target) * 100), 100) : 0,
+    };
   }
 
   close() {

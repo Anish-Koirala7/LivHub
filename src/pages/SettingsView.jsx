@@ -2,11 +2,25 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Sun, Moon, Download, Upload, Trash2, Info } from 'lucide-react';
 import Button from '../components/Button';
+import GoalsManager from '../components/GoalsManager';
+import FileWatcherSettings from '../components/FileWatcherSettings';
 
 const SettingsView = ({ theme, toggleTheme }) => {
   const navigate = useNavigate();
   const [stats, setStats] = useState(null);
   const [appVersion, setAppVersion] = useState('1.0.0');
+
+  // Handle Esc to go back to feed
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        navigate('/');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [navigate]);
 
   useEffect(() => {
     loadStats();
@@ -149,6 +163,16 @@ const SettingsView = ({ theme, toggleTheme }) => {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Goals Section */}
+        <div className="mb-6">
+          <GoalsManager />
+        </div>
+
+        {/* File Watcher Section */}
+        <div className="mb-6">
+          <FileWatcherSettings />
         </div>
 
         {/* Data Management Section */}

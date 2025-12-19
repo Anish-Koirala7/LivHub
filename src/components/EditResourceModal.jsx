@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Link as LinkIcon, File, FolderOpen } from 'lucide-react';
 import Button from './Button';
 
@@ -16,6 +16,18 @@ const EditResourceModal = ({ resource, onClose, onSuccess }) => {
   });
 
   const [loading, setLoading] = useState(false);
+
+  // Handle Esc key to close modal
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>SVG to PNG Converter</title>
+</head>
+<body>
+  <h2>Converting SVGs to PNGs...</h2>
+  <div id="status"></div>
+  
+  <script>
+    const icons = [
+      { size: 16, svg: 'icon16.svg', png: 'icon16.png' },
+      { size: 48, svg: 'icon48.svg', png: 'icon48.png' },
+      { size: 128, svg: 'icon128.svg', png: 'icon128.png' }
+    ];
+    
+    async function convertSVGtoPNG(svgFile, pngFile, size) {
+      const response = await fetch(svgFile);
+      const svgText = await response.text();
+      
+      const img = new Image();
+      const blob = new Blob([svgText], { type: 'image/svg+xml' });
+      const url = URL.createObjectURL(blob);
+      
+      return new Promise((resolve) => {
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          
+          canvas.toBlob((blob) => {
+            const link = document.createElement('a');
+            link.download = pngFile;
+            link.href = URL.createObjectURL(blob);
+            link.click();
+            URL.revokeObjectURL(url);
+            resolve();
+          });
+        };
+        img.src = url;
+      });
+    }
+    
+    async function convertAll() {
+      const status = document.getElementById('status');
+      for (const icon of icons) {
+        status.innerHTML += `Converting ${icon.svg} to ${icon.png}...<br>`;
+        await convertSVGtoPNG(icon.svg, icon.png, icon.size);
+      }
+      status.innerHTML += '<br><strong>Done! All icons converted.</strong>';
+    }
+    
+    convertAll();
+  </script>
+</body>
+</html>

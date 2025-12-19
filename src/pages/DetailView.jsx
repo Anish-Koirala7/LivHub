@@ -5,10 +5,14 @@ import Button from '../components/Button';
 import EditResourceModal from '../components/EditResourceModal';
 import ResourceCard from '../components/ResourceCard';
 import ResourceTimeline from '../components/ResourceTimeline';
+import { useToast } from '../context/ToastContext';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { SkeletonDetail } from '../components/SkeletonLoader';
 
 const DetailView = ({ theme, toggleTheme }) => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const toast = useToast();
   const [resource, setResource] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -19,6 +23,19 @@ const DetailView = ({ theme, toggleTheme }) => {
   const [rating, setRating] = useState(0);
   const [recommendations, setRecommendations] = useState([]);
   const [history, setHistory] = useState([]);
+  const [showConfirmDelete, setShowConfirmDelete] = useState(false);
+
+  // Handle Esc to go back to feed (only if no modal is open)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !showEditModal) {
+        navigate('/');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [navigate, showEditModal]);
 
   useEffect(() => {
     loadResource();
@@ -63,14 +80,18 @@ const DetailView = ({ theme, toggleTheme }) => {
     }
   };
 
-  const handleDelete = async () => {
-    if (confirm('Are you sure you want to delete this resource? This cannot be undone.')) {
-      try {
-        await window.electronAPI.deleteResource(parseInt(id));
-        navigate('/');
-      } catch (error) {
-        console.error('Error deleting resource:', error);
-      }
+  const handleDelete = () => {
+    setShowConfirmDelete(true);
+  };
+
+  const confirmDelete = async () => {
+    try {
+      await window.electronAPI.deleteResource(parseInt(id));
+      toast.success('Resource deleted successfully');
+      navigate('/');
+    } catch (error) {
+      console.error('Error deleting resource:', error);
+      toast.error('Failed to delete resource');
     }
   };
 
@@ -78,6 +99,7 @@ const DetailView = ({ theme, toggleTheme }) => {
     if (resource.source_path) {
       navigator.clipboard.writeText(resource.source_path);
       setCopied(true);
+      toast.success('Link copied to clipboard');
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -96,9 +118,10 @@ const DetailView = ({ theme, toggleTheme }) => {
       setResource({ ...resource, notes });
       setEditingNotes(false);
       loadHistory();
+      toast.success('Notes saved successfully');
     } catch (error) {
       console.error('Error saving notes:', error);
-      alert('Failed to save notes');
+      toast.error('Failed to save notes');
     }
   };
 
@@ -135,6 +158,7 @@ const DetailView = ({ theme, toggleTheme }) => {
   const handleResourceUpdated = () => {
     setShowEditModal(false);
     loadResource();
+    toast.success('Resource updated successfully');
   };
 
   const getStatusColor = (status) => {
@@ -174,8 +198,8 @@ const DetailView = ({ theme, toggleTheme }) => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-500"></div>
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SkeletonDetail />
       </div>
     );
   }
@@ -485,6 +509,17 @@ const DetailView = ({ theme, toggleTheme }) => {
           onSuccess={handleResourceUpdated}
         />
       )}
+
+      {/* Confirm Delete Dialog */}
+      <ConfirmDialog
+        isOpen={showConfirmDelete}
+        onClose={() => setShowConfirmDelete(false)}
+        onConfirm={confirmDelete}
+        title="Delete Resource?"
+        message="This action cannot be undone. The resource will be permanently deleted from your library."
+        confirmText="Delete"
+        type="danger"
+      />
     </div>
   );
 };

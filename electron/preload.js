@@ -34,6 +34,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Resource History
   getResourceHistory: (resourceId) => ipcRenderer.invoke('db:getResourceHistory', resourceId),
   
+  // Goals
+  createGoal: (type, target, period) => ipcRenderer.invoke('db:createGoal', type, target, period),
+  getAllGoals: () => ipcRenderer.invoke('db:getAllGoals'),
+  getGoalProgress: (goalId) => ipcRenderer.invoke('db:getGoalProgress', goalId),
+  updateGoal: (id, updates) => ipcRenderer.invoke('db:updateGoal', id, updates),
+  deleteGoal: (id) => ipcRenderer.invoke('db:deleteGoal', id),
+  
+  // Notifications
+  showNotification: (title, body) => ipcRenderer.invoke('notification:show', title, body),
+  
+  // File Watcher
+  startFileWatcher: () => ipcRenderer.invoke('fileWatcher:start'),
+  stopFileWatcher: () => ipcRenderer.invoke('fileWatcher:stop'),
+  setWatchedFolders: (folders) => ipcRenderer.invoke('fileWatcher:setFolders', folders),
+  setAutoImportTypes: (types) => ipcRenderer.invoke('fileWatcher:setTypes', types),
+  onFileDetected: (callback) => ipcRenderer.on('file-detected', (event, data) => callback(data)),
+  
   // Settings
   getSetting: (key) => ipcRenderer.invoke('db:getSetting', key),
   setSetting: (key, value) => ipcRenderer.invoke('db:setSetting', key, value),

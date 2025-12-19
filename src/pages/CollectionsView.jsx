@@ -2,13 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Folder, Edit, Trash2, ArrowLeft } from 'lucide-react';
 import Button from '../components/Button';
+import { useToast } from '../context/ToastContext';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { EmptyCollections } from '../components/EmptyState';
+import { SkeletonList } from '../components/SkeletonLoader';
 
 const CollectionsView = () => {
   const navigate = useNavigate();
+  const toast = useToast();
   const [collections, setCollections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingCollection, setEditingCollection] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -25,6 +31,18 @@ const CollectionsView = () => {
     { value: '#3b82f6', label: 'Blue' },
     { value: '#06b6d4', label: 'Cyan' },
   ];
+
+  // Handle Esc to go back to feed
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !showCreateModal && !editingCollection) {
+        navigate('/');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [navigate, showCreateModal, editingCollection]);
 
   useEffect(() => {
     loadCollections();
@@ -46,8 +64,10 @@ const CollectionsView = () => {
     try {
       if (editingCollection) {
         await window.electronAPI.updateCollection(editingCollection.id, formData);
+        toast.success('Collection updated successfully');
       } else {
         await window.electronAPI.createCollection(formData.name, formData.description, formData.color);
+        toast.success('Collection created successfully');
       }
       setShowCreateModal(false);
       setEditingCollection(null);
@@ -55,6 +75,7 @@ const CollectionsView = () => {
       loadCollections();
     } catch (error) {
       console.error('Error saving collection:', error);
+      toast.error('Failed to save collection');
     }
   };
 
@@ -68,14 +89,18 @@ const CollectionsView = () => {
     setShowCreateModal(true);
   };
 
-  const handleDelete = async (id) => {
-    if (confirm('Are you sure you want to delete this collection? Resources will not be deleted.')) {
-      try {
-        await window.electronAPI.deleteCollection(id);
-        loadCollections();
-      } catch (error) {
-        console.error('Error deleting collection:', error);
-      }
+  const handleDelete = (id) => {
+    setConfirmDelete(id);
+  };
+
+  const confirmDeleteCollection = async () => {
+    try {
+      await window.electronAPI.deleteCollection(confirmDelete);
+      loadCollections();
+      toast.success('Collection deleted successfully');
+    } catch (error) {
+      console.error('Error deleting collection:', error);
+      toast.error('Failed to delete collection');
     }
   };
 
@@ -268,6 +293,17 @@ const CollectionsView = () => {
           </div>
         </div>
       )}
+
+      {/* Confirm Delete Dialog */}
+      <ConfirmDialog
+        isOpen={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={confirmDeleteCollection}
+        title="Delete Collection?"
+        message="This collection will be deleted, but resources inside will not be affected."
+        confirmText="Delete"
+        type="danger"
+      />
     </div>
   );
 };

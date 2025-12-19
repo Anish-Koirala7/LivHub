@@ -1,26 +1,47 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder, Trash2, CheckSquare, Square, BarChart3 } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder, Trash2, CheckSquare, Square, BarChart3, Keyboard } from 'lucide-react';
 import SearchBar from '../components/SearchBar';
 import CategoryFilter from '../components/CategoryFilter';
 import ResourceCard from '../components/ResourceCard';
 import AddResourceModal from '../components/AddResourceModal';
 import AdvancedFilters from '../components/AdvancedFilters';
 import Button from '../components/Button';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import KeyboardShortcuts from '../components/KeyboardShortcuts';
+import { useToast } from '../context/ToastContext';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { SkeletonGrid } from '../components/SkeletonLoader';
+import { EmptyResources, EmptySearchResults } from '../components/EmptyState';
+import Tooltip from '../components/Tooltip';
 
 const FeedView = ({ theme, toggleTheme }) => {
   const navigate = useNavigate();
+  const searchInputRef = useRef(null);
+  const toast = useToast();
   const [resources, setResources] = useState([]);
   const [filteredResources, setFilteredResources] = useState([]);
   const [continueLearning, setContinueLearning] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [loading, setLoading] = useState(true);
   const [advancedFilters, setAdvancedFilters] = useState(null);
   const [allTags, setAllTags] = useState([]);
   const [selectedResources, setSelectedResources] = useState([]);
   const [selectionMode, setSelectionMode] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts({
+    onNewResource: () => setShowAddModal(true),
+    onFocusSearch: () => searchInputRef.current?.focus(),
+    onOpenSettings: () => {},
+    onShowHelp: () => setShowShortcutsHelp(true),
+    setSelectedCategory: setSelectedCategory
+  });
 
   useEffect(() => {
     loadResources();
@@ -143,11 +164,17 @@ const FeedView = ({ theme, toggleTheme }) => {
   };
 
   const handleDeleteResource = async (id) => {
+    setConfirmDelete(id);
+  };
+
+  const confirmDeleteResource = async () => {
     try {
-      await window.electronAPI.deleteResource(id);
+      await window.electronAPI.deleteResource(confirmDelete);
       loadResources();
+      toast.success('Resource deleted successfully');
     } catch (error) {
       console.error('Error deleting resource:', error);
+      toast.error('Failed to delete resource');
     }
   };
 
@@ -160,15 +187,111 @@ const FeedView = ({ theme, toggleTheme }) => {
       });
       loadResources();
       loadContinueLearning();
+      toast.success(`Status updated to ${status.replace('_', ' ')}`);
     } catch (error) {
       console.error('Error updating status:', error);
-      alert('Failed to update status');
+      toast.error('Failed to update status');
     }
   };
 
   const handleResourceAdded = () => {
     setShowAddModal(false);
     loadResources();
+    toast.success('Resource added successfully');
+  };
+
+  // Drag and drop handlers
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+
+    const items = Array.from(e.dataTransfer.items);
+    const files = Array.from(e.dataTransfer.files);
+    
+    if (files.length === 0) return;
+
+    let successCount = 0;
+    let errorCount = 0;
+
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const file = files[i];
+        const title = file.name.replace(/\.[^/.]+$/, ''); // Remove extension
+        const extension = file.name.split('.').pop().toLowerCase();
+        
+        // Detect category based on file extension
+        let category = 'other';
+        if (['mp4', 'avi', 'mkv', 'mov', 'webm', 'flv'].includes(extension)) {
+          category = 'movie';
+        } else if (['pdf', 'epub', 'mobi', 'azw', 'azw3'].includes(extension)) {
+          category = 'book';
+        } else if (['txt', 'md', 'doc', 'docx', 'rtf'].includes(extension)) {
+          category = 'article';
+        }
+
+        // Try to get the file path from multiple sources
+        let source_path = null;
+        
+        // Method 1: Try file.path (Electron specific)
+        if (file.path) {
+          source_path = file.path;
+        }
+        // Method 2: Try webkitGetAsEntry (for directory structure)
+        else if (items[i] && items[i].webkitGetAsEntry) {
+          const entry = items[i].webkitGetAsEntry();
+          if (entry && entry.fullPath) {
+            source_path = entry.fullPath;
+          }
+        }
+        
+        // If we still don't have a path, this might be a web browser or restricted context
+        if (!source_path) {
+          console.error('Cannot get file path for:', file.name);
+          console.log('File object:', file);
+          console.log('Available properties:', Object.keys(file));
+          errorCount++;
+          continue;
+        }
+        
+        console.log('Adding file:', title, 'from path:', source_path);
+        
+        await window.electronAPI.createResource({
+          title,
+          type: 'file',
+          source_type: 'local',
+          source_path,
+          category,
+          status: 'want_to_start'
+        });
+        
+        successCount++;
+      } catch (error) {
+        console.error('Error adding file:', files[i]?.name, error);
+        errorCount++;
+      }
+    }
+    
+    loadResources();
+    
+    if (successCount > 0) {
+      toast.success(`Added ${successCount} file${successCount > 1 ? 's' : ''} successfully`);
+    }
+    if (errorCount > 0) {
+      toast.warning(`Could not add ${errorCount} file${errorCount > 1 ? 's' : ''}. Check console for details.`);
+    }
   };
 
   // Batch operations
@@ -228,7 +351,27 @@ const FeedView = ({ theme, toggleTheme }) => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div 
+      className="min-h-screen bg-gray-50 dark:bg-gray-900 relative"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Drag and Drop Overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 bg-primary-500/20 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-none">
+          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-12 text-center">
+            <div className="text-6xl mb-4">📁</div>
+            <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+              Drop files here
+            </h3>
+            <p className="text-gray-600 dark:text-gray-400">
+              Add files to your library
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-6 py-4">
@@ -237,38 +380,44 @@ const FeedView = ({ theme, toggleTheme }) => {
               ResourceHub
             </h1>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => navigate('/collections')}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                title="Collections"
-              >
-                <Folder className="w-5 h-5" />
-              </button>
-              <button
-                onClick={toggleTheme}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-              >
-                {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
-              </button>
-              <button
-                onClick={() => navigate('/dashboard')}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                title="Dashboard"
-              >
-                <BarChart3 className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => navigate('/settings')}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                title="Settings"
-              >
-                <SettingsIcon className="w-5 h-5" />
-              </button>
+              <Tooltip text="Collections (Ctrl+Shift+C)" position="bottom">
+                <button
+                  onClick={() => navigate('/collections')}
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                  <Folder className="w-5 h-5" />
+                </button>
+              </Tooltip>
+              <Tooltip text={theme === 'light' ? 'Dark mode' : 'Light mode'} position="bottom">
+                <button
+                  onClick={toggleTheme}
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                  {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
+                </button>
+              </Tooltip>
+              <Tooltip text="Dashboard (Ctrl+D)" position="bottom">
+                <button
+                  onClick={() => navigate('/dashboard')}
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                  <BarChart3 className="w-5 h-5" />
+                </button>
+              </Tooltip>
+              <Tooltip text="Settings" position="bottom">
+                <button
+                  onClick={() => navigate('/settings')}
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                  <SettingsIcon className="w-5 h-5" />
+                </button>
+              </Tooltip>
             </div>
           </div>
 
           <div className="flex gap-4 items-center">
             <SearchBar 
+              ref={searchInputRef}
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="Search resources..."
@@ -277,6 +426,14 @@ const FeedView = ({ theme, toggleTheme }) => {
               onApplyFilters={setAdvancedFilters}
               allTags={allTags}
             />
+            <Tooltip text="Keyboard shortcuts (?)" position="bottom">
+              <button
+                onClick={() => setShowShortcutsHelp(true)}
+                className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+              >
+                <Keyboard className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+              </button>
+            </Tooltip>
             <button
               onClick={() => {
                 setSelectionMode(!selectionMode);
@@ -291,13 +448,15 @@ const FeedView = ({ theme, toggleTheme }) => {
             >
               {selectionMode ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5" />}
             </button>
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="btn-primary flex items-center gap-2 whitespace-nowrap"
-            >
-              <Plus className="w-5 h-5" />
-              Add New
-            </button>
+            <Tooltip text="Add new resource (Ctrl+N)" position="bottom">
+              <button
+                onClick={() => setShowAddModal(true)}
+                className="btn-primary flex items-center gap-2 whitespace-nowrap"
+              >
+                <Plus className="w-5 h-5" />
+                Add New
+              </button>
+            </Tooltip>
           </div>
         </div>
       </header>
@@ -406,33 +565,20 @@ const FeedView = ({ theme, toggleTheme }) => {
       {/* Resources Grid */}
       <main className="max-w-7xl mx-auto px-6 pb-8">
         {loading ? (
-          <div className="text-center py-12">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-500 mx-auto"></div>
-            <p className="mt-4 text-gray-600 dark:text-gray-400">Loading resources...</p>
-          </div>
+          <SkeletonGrid count={6} />
         ) : filteredResources.length === 0 ? (
-          <div className="text-center py-12">
-            <div className="text-6xl mb-4">📚</div>
-            <h3 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
-              {searchQuery || selectedCategory !== 'all' 
-                ? 'No resources found' 
-                : 'No resources yet'}
-            </h3>
-            <p className="text-gray-600 dark:text-gray-400 mb-4">
-              {searchQuery || selectedCategory !== 'all'
-                ? 'Try adjusting your filters or search query'
-                : 'Start by adding your first resource'}
-            </p>
-            {!searchQuery && selectedCategory === 'all' && (
-              <button
-                onClick={() => setShowAddModal(true)}
-                className="btn-primary inline-flex items-center gap-2"
-              >
-                <Plus className="w-5 h-5" />
-                Add Your First Resource
-              </button>
-            )}
-          </div>
+          searchQuery || selectedCategory !== 'all' ? (
+            <EmptySearchResults 
+              searchQuery={searchQuery || selectedCategory}
+              onClearSearch={() => {
+                setSearchQuery('');
+                setSelectedCategory('all');
+                setAdvancedFilters(null);
+              }}
+            />
+          ) : (
+            <EmptyResources onAddResource={() => setShowAddModal(true)} />
+          )
         ) : (
           <>
             <div className="mb-4 text-sm text-gray-600 dark:text-gray-400">
@@ -471,6 +617,22 @@ const FeedView = ({ theme, toggleTheme }) => {
           onSuccess={handleResourceAdded}
         />
       )}
+
+      {/* Keyboard Shortcuts Help */}
+      {showShortcutsHelp && (
+        <KeyboardShortcuts onClose={() => setShowShortcutsHelp(false)} />
+      )}
+
+      {/* Confirm Delete Dialog */}
+      <ConfirmDialog
+        isOpen={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={confirmDeleteResource}
+        title="Delete Resource?"
+        message="This action cannot be undone. The resource will be permanently deleted from your library."
+        confirmText="Delete"
+        type="danger"
+      />
     </div>
   );
 };

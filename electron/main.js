@@ -1,24 +1,41 @@
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification } = require('electron');
 const path = require('path');
 const ResourceDatabase = require('./database');
 const MetadataFetcher = require('./metadataFetcher');
+const FileWatcher = require('./fileWatcher');
+const ExtensionServer = require('./extensionServer');
 
 let mainWindow;
 let db;
+let fileWatcher;
+let extensionServer;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 800,
-    minHeight: 600,
+    width: 1400,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 768,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      enableRemoteModule: false,
+      webSecurity: true,
+      // Enable file path access for drag-and-drop
+      enableWebSQL: false,
     },
     backgroundColor: '#F9FAFB',
     icon: path.join(__dirname, '../public/icon.png'),
+    show: false, // Don't show until ready
+    frame: true, // Ensure native frame is visible
+    titleBarStyle: 'default', // Use default title bar
+  });
+
+  // Show window when ready to prevent flickering
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.maximize(); // Start maximized
+    mainWindow.show();
   });
 
   // Load the app
@@ -43,6 +60,27 @@ app.whenReady().then(async () => {
   setupIPCHandlers();
   
   createWindow();
+  
+  // Initialize file watcher AFTER window is created
+  setTimeout(async () => {
+    try {
+      fileWatcher = new FileWatcher(db, mainWindow);
+      const watchEnabled = await db.getSetting('file_watching_enabled');
+      if (watchEnabled === 'true' || watchEnabled === null) {
+        await fileWatcher.startWatching();
+      }
+    } catch (error) {
+      console.error('Error initializing file watcher:', error);
+    }
+  }, 1000);
+  
+  // Start extension server for browser extension
+  try {
+    extensionServer = new ExtensionServer(db, 3001);
+    extensionServer.start();
+  } catch (error) {
+    console.error('Error starting extension server:', error);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -54,12 +92,16 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     if (db) db.close();
+    if (extensionServer) extensionServer.stop();
+    if (fileWatcher) fileWatcher.stopWatching();
     app.quit();
   }
 });
 
 app.on('before-quit', () => {
   if (db) db.close();
+  if (extensionServer) extensionServer.stop();
+  if (fileWatcher) fileWatcher.stopWatching();
 });
 
 function setupIPCHandlers() {
@@ -143,6 +185,66 @@ function setupIPCHandlers() {
   // Resource History
   ipcMain.handle('db:getResourceHistory', (event, resourceId) => {
     return db.getResourceHistory(resourceId);
+  });
+
+  // Goals
+  ipcMain.handle('db:createGoal', (event, type, target, period) => {
+    return db.createGoal(type, target, period);
+  });
+
+  ipcMain.handle('db:getAllGoals', () => {
+    return db.getAllGoals();
+  });
+
+  ipcMain.handle('db:getGoalProgress', (event, goalId) => {
+    return db.getGoalProgress(goalId);
+  });
+
+  ipcMain.handle('db:updateGoal', (event, id, updates) => {
+    return db.updateGoal(id, updates);
+  });
+
+  ipcMain.handle('db:deleteGoal', (event, id) => {
+    return db.deleteGoal(id);
+  });
+
+  // Notifications
+  ipcMain.handle('notification:show', (event, title, body) => {
+    if (Notification.isSupported()) {
+      new Notification({ title, body }).show();
+    }
+    return true;
+  });
+
+  // File Watcher
+  ipcMain.handle('fileWatcher:start', () => {
+    if (fileWatcher) {
+      fileWatcher.startWatching();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('fileWatcher:stop', () => {
+    if (fileWatcher) {
+      fileWatcher.stopWatching();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('fileWatcher:setFolders', (event, folders) => {
+    if (fileWatcher) {
+      return fileWatcher.setWatchedFolders(folders);
+    }
+    return false;
+  });
+
+  ipcMain.handle('fileWatcher:setTypes', (event, types) => {
+    if (fileWatcher) {
+      return fileWatcher.setAutoImportTypes(types);
+    }
+    return false;
   });
 
   // Settings
