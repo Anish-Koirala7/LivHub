@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Edit, Trash2, ExternalLink, Copy, Check, Calendar, Clock, Tag, Star, Sparkles } from 'lucide-react';
+import { ArrowLeft, Edit, Trash2, ExternalLink, Copy, Check, Calendar, Clock, Tag, Star, Sparkles, History } from 'lucide-react';
 import Button from '../components/Button';
 import EditResourceModal from '../components/EditResourceModal';
 import ResourceCard from '../components/ResourceCard';
+import ResourceTimeline from '../components/ResourceTimeline';
 
 const DetailView = ({ theme, toggleTheme }) => {
   const { id } = useParams();
@@ -17,10 +18,12 @@ const DetailView = ({ theme, toggleTheme }) => {
   const [progress, setProgress] = useState(0);
   const [rating, setRating] = useState(0);
   const [recommendations, setRecommendations] = useState([]);
+  const [history, setHistory] = useState([]);
 
   useEffect(() => {
     loadResource();
     loadRecommendations();
+    loadHistory();
   }, [id]);
 
   const loadResource = async () => {
@@ -48,6 +51,15 @@ const DetailView = ({ theme, toggleTheme }) => {
       setRecommendations(recs || []);
     } catch (error) {
       console.error('Error loading recommendations:', error);
+    }
+  };
+
+  const loadHistory = async () => {
+    try {
+      const hist = await window.electronAPI.getResourceHistory(parseInt(id));
+      setHistory(hist || []);
+    } catch (error) {
+      console.error('Error loading history:', error);
     }
   };
 
@@ -83,6 +95,7 @@ const DetailView = ({ theme, toggleTheme }) => {
       });
       setResource({ ...resource, notes });
       setEditingNotes(false);
+      loadHistory();
     } catch (error) {
       console.error('Error saving notes:', error);
       alert('Failed to save notes');
@@ -98,6 +111,7 @@ const DetailView = ({ theme, toggleTheme }) => {
         status: newStatus
       });
       setResource({ ...resource, progress: newProgress, status: newStatus });
+      loadHistory();
     } catch (error) {
       console.error('Error updating progress:', error);
       alert('Failed to update progress');
@@ -111,6 +125,7 @@ const DetailView = ({ theme, toggleTheme }) => {
         rating: newRating
       });
       setResource({ ...resource, rating: newRating });
+      loadHistory();
     } catch (error) {
       console.error('Error updating rating:', error);
       alert('Failed to update rating');
@@ -422,6 +437,15 @@ const DetailView = ({ theme, toggleTheme }) => {
               )}
             </div>
           )}
+        </div>
+
+        {/* Activity Timeline Section */}
+        <div className="card p-6">
+          <div className="flex items-center gap-2 mb-6">
+            <History className="w-5 h-5 text-primary-500" />
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Activity Timeline</h2>
+          </div>
+          <ResourceTimeline history={history} />
         </div>
 
         {/* Recommendations Section */}

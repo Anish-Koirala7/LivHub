@@ -140,6 +140,11 @@ function setupIPCHandlers() {
     return db.getCollectionsForResource(resourceId);
   });
 
+  // Resource History
+  ipcMain.handle('db:getResourceHistory', (event, resourceId) => {
+    return db.getResourceHistory(resourceId);
+  });
+
   // Settings
   ipcMain.handle('db:getSetting', (event, key) => {
     return db.getSetting(key);

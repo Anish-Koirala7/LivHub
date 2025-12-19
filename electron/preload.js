@@ -31,6 +31,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeResourceFromCollection: (collectionId, resourceId) => ipcRenderer.invoke('db:removeResourceFromCollection', collectionId, resourceId),
   getCollectionsForResource: (resourceId) => ipcRenderer.invoke('db:getCollectionsForResource', resourceId),
   
+  // Resource History
+  getResourceHistory: (resourceId) => ipcRenderer.invoke('db:getResourceHistory', resourceId),
+  
   // Settings
   getSetting: (key) => ipcRenderer.invoke('db:getSetting', key),
   setSetting: (key, value) => ipcRenderer.invoke('db:setSetting', key, value),

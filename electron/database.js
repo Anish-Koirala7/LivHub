@@ -27,6 +27,9 @@ class ResourceDatabase {
     if (fs.existsSync(this.dbPath)) {
       const buffer = fs.readFileSync(this.dbPath);
       this.db = new SQL.Database(buffer);
+      // Run createTables to ensure all tables exist (CREATE IF NOT EXISTS)
+      this.createTables();
+      this.saveDatabase();
     } else {
       this.db = new SQL.Database();
       this.createTables();
@@ -108,6 +111,18 @@ class ResourceDatabase {
       )
     `);
 
+    // Create resource_history table for timeline
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS resource_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource_id INTEGER,
+        event_type TEXT NOT NULL,
+        event_data TEXT,
+        timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE
+      )
+    `);
+
     // Insert default settings
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'light')");
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultView', 'all')");
@@ -178,6 +193,9 @@ class ResourceDatabase {
     if (tags && tags.length > 0) {
       this.addTagsToResource(lastId, tags);
     }
+    
+    // Track creation in history
+    this.addResourceHistory(lastId, 'created', { title, category, status });
     
     this.saveDatabase();
     return lastId;
@@ -266,6 +284,21 @@ class ResourceDatabase {
       if (tags.length > 0) {
         this.addTagsToResource(id, tags);
       }
+    }
+    
+    // Track update in history
+    const eventData = {};
+    if (status !== undefined) eventData.status = status;
+    if (progress !== undefined) eventData.progress = progress;
+    if (rating !== undefined) eventData.rating = rating;
+    if (notes !== undefined) eventData.notes_updated = true;
+    
+    const eventType = status === 'completed' ? 'completed' : 
+                     (status === 'in_progress' ? 'started' : 
+                     (progress !== undefined || notes !== undefined || rating !== undefined ? 'progress' : 'edited'));
+    
+    if (Object.keys(eventData).length > 0 || fields.length > 0) {
+      this.addResourceHistory(id, eventType, eventData);
     }
     
     this.saveDatabase();
@@ -651,6 +684,39 @@ class ResourceDatabase {
     }
     stmt.free();
     return collections;
+  }
+
+  // Resource History / Timeline Methods
+  addResourceHistory(resourceId, eventType, eventData = null) {
+    const stmt = this.db.prepare(
+      'INSERT INTO resource_history (resource_id, event_type, event_data) VALUES (?, ?, ?)'
+    );
+    stmt.run([resourceId, eventType, eventData ? JSON.stringify(eventData) : null]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  getResourceHistory(resourceId) {
+    const stmt = this.db.prepare(`
+      SELECT * FROM resource_history
+      WHERE resource_id = ?
+      ORDER BY timestamp DESC
+    `);
+    stmt.bind([resourceId]);
+    const history = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      if (row.event_data) {
+        try {
+          row.event_data = JSON.parse(row.event_data);
+        } catch (e) {
+          // Keep as string if parse fails
+        }
+      }
+      history.push(row);
+    }
+    stmt.free();
+    return history;
   }
 
   close() {

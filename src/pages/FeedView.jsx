@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder, Trash2, CheckSquare, Square, BarChart3 } from 'lucide-react';
 import SearchBar from '../components/SearchBar';
 import CategoryFilter from '../components/CategoryFilter';
 import ResourceCard from '../components/ResourceCard';
 import AddResourceModal from '../components/AddResourceModal';
+import AdvancedFilters from '../components/AdvancedFilters';
+import Button from '../components/Button';
 
 const FeedView = ({ theme, toggleTheme }) => {
   const navigate = useNavigate();
@@ -15,6 +17,10 @@ const FeedView = ({ theme, toggleTheme }) => {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [showAddModal, setShowAddModal] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [advancedFilters, setAdvancedFilters] = useState(null);
+  const [allTags, setAllTags] = useState([]);
+  const [selectedResources, setSelectedResources] = useState([]);
+  const [selectionMode, setSelectionMode] = useState(false);
 
   useEffect(() => {
     loadResources();
@@ -23,13 +29,22 @@ const FeedView = ({ theme, toggleTheme }) => {
 
   useEffect(() => {
     filterResources();
-  }, [resources, searchQuery, selectedCategory]);
+  }, [resources, searchQuery, selectedCategory, advancedFilters]);
 
   const loadResources = async () => {
     setLoading(true);
     try {
       const data = await window.electronAPI.getAllResources();
       setResources(data);
+      
+      // Extract unique tags
+      const tags = new Set();
+      data.forEach(resource => {
+        if (resource.tags) {
+          resource.tags.split(',').forEach(tag => tags.add(tag.trim()));
+        }
+      });
+      setAllTags(Array.from(tags).filter(t => t));
     } catch (error) {
       console.error('Error loading resources:', error);
     }
@@ -61,6 +76,67 @@ const FeedView = ({ theme, toggleTheme }) => {
         (r.notes && r.notes.toLowerCase().includes(query)) ||
         (r.tags && r.tags.toLowerCase().includes(query))
       );
+    }
+
+    // Apply advanced filters
+    if (advancedFilters) {
+      // Status filter
+      if (advancedFilters.statuses.length > 0) {
+        filtered = filtered.filter(r => advancedFilters.statuses.includes(r.status));
+      }
+
+      // Tags filter (OR logic)
+      if (advancedFilters.tags.length > 0) {
+        filtered = filtered.filter(r => {
+          if (!r.tags) return false;
+          const resourceTags = r.tags.split(',').map(t => t.trim());
+          return advancedFilters.tags.some(tag => resourceTags.includes(tag));
+        });
+      }
+
+      // Rating filter
+      if (advancedFilters.rating > 0) {
+        filtered = filtered.filter(r => (r.rating || 0) >= advancedFilters.rating);
+      }
+
+      // Date range filter
+      if (advancedFilters.dateRange.start) {
+        const startDate = new Date(advancedFilters.dateRange.start);
+        filtered = filtered.filter(r => new Date(r.date_added) >= startDate);
+      }
+      if (advancedFilters.dateRange.end) {
+        const endDate = new Date(advancedFilters.dateRange.end);
+        endDate.setHours(23, 59, 59, 999);
+        filtered = filtered.filter(r => new Date(r.date_added) <= endDate);
+      }
+
+      // Sort
+      switch (advancedFilters.sortBy) {
+        case 'date_added_desc':
+          filtered.sort((a, b) => new Date(b.date_added) - new Date(a.date_added));
+          break;
+        case 'date_added_asc':
+          filtered.sort((a, b) => new Date(a.date_added) - new Date(b.date_added));
+          break;
+        case 'title_asc':
+          filtered.sort((a, b) => a.title.localeCompare(b.title));
+          break;
+        case 'title_desc':
+          filtered.sort((a, b) => b.title.localeCompare(a.title));
+          break;
+        case 'progress_desc':
+          filtered.sort((a, b) => (b.progress || 0) - (a.progress || 0));
+          break;
+        case 'progress_asc':
+          filtered.sort((a, b) => (a.progress || 0) - (b.progress || 0));
+          break;
+        case 'rating_desc':
+          filtered.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+          break;
+        case 'rating_asc':
+          filtered.sort((a, b) => (a.rating || 0) - (b.rating || 0));
+          break;
+      }
     }
 
     setFilteredResources(filtered);
@@ -95,6 +171,62 @@ const FeedView = ({ theme, toggleTheme }) => {
     loadResources();
   };
 
+  // Batch operations
+  const handleToggleSelection = (id) => {
+    setSelectedResources(prev =>
+      prev.includes(id) ? prev.filter(rid => rid !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAll = () => {
+    setSelectedResources(filteredResources.map(r => r.id));
+  };
+
+  const handleDeselectAll = () => {
+    setSelectedResources([]);
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedResources.length === 0) return;
+    
+    if (!confirm(`Delete ${selectedResources.length} resources? This cannot be undone.`)) {
+      return;
+    }
+
+    try {
+      for (const id of selectedResources) {
+        await window.electronAPI.deleteResource(id);
+      }
+      setSelectedResources([]);
+      setSelectionMode(false);
+      loadResources();
+    } catch (error) {
+      console.error('Error bulk deleting:', error);
+      alert('Failed to delete some resources');
+    }
+  };
+
+  const handleBulkStatusChange = async (status) => {
+    if (selectedResources.length === 0) return;
+
+    try {
+      for (const id of selectedResources) {
+        const resource = resources.find(r => r.id === id);
+        await window.electronAPI.updateResource(id, {
+          status,
+          progress: status === 'completed' ? 100 : resource.progress
+        });
+      }
+      setSelectedResources([]);
+      setSelectionMode(false);
+      loadResources();
+      loadContinueLearning();
+    } catch (error) {
+      console.error('Error bulk updating status:', error);
+      alert('Failed to update some resources');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header */}
@@ -119,8 +251,16 @@ const FeedView = ({ theme, toggleTheme }) => {
                 {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
               </button>
               <button
+                onClick={() => navigate('/dashboard')}
+                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                title="Dashboard"
+              >
+                <BarChart3 className="w-5 h-5" />
+              </button>
+              <button
                 onClick={() => navigate('/settings')}
                 className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                title="Settings"
               >
                 <SettingsIcon className="w-5 h-5" />
               </button>
@@ -133,6 +273,24 @@ const FeedView = ({ theme, toggleTheme }) => {
               onChange={setSearchQuery}
               placeholder="Search resources..."
             />
+            <AdvancedFilters
+              onApplyFilters={setAdvancedFilters}
+              allTags={allTags}
+            />
+            <button
+              onClick={() => {
+                setSelectionMode(!selectionMode);
+                setSelectedResources([]);
+              }}
+              className={`px-4 py-2 rounded-lg border transition-colors ${
+                selectionMode
+                  ? 'bg-primary-100 dark:bg-primary-900 border-primary-500 text-primary-700 dark:text-primary-300'
+                  : 'border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+              }`}
+              title="Select multiple resources"
+            >
+              {selectionMode ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5" />}
+            </button>
             <button
               onClick={() => setShowAddModal(true)}
               className="btn-primary flex items-center gap-2 whitespace-nowrap"
@@ -143,6 +301,63 @@ const FeedView = ({ theme, toggleTheme }) => {
           </div>
         </div>
       </header>
+
+      {/* Batch Operations Toolbar */}
+      {selectionMode && selectedResources.length > 0 && (
+        <div className="sticky top-16 z-20 bg-primary-600 text-white shadow-lg">
+          <div className="max-w-7xl mx-auto px-6 py-3">
+            <div className="flex items-center justify-between">
+              <span className="font-medium">
+                {selectedResources.length} selected
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={handleSelectAll}
+                  className="text-sm"
+                >
+                  Select All ({filteredResources.length})
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={handleDeselectAll}
+                  className="text-sm"
+                >
+                  Deselect All
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => handleBulkStatusChange('want_to_start')}
+                  className="text-sm"
+                >
+                  Mark Want to Start
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => handleBulkStatusChange('in_progress')}
+                  className="text-sm"
+                >
+                  Mark In Progress
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => handleBulkStatusChange('completed')}
+                  className="text-sm"
+                >
+                  Mark Completed
+                </Button>
+                <Button
+                  onClick={handleBulkDelete}
+                  className="text-sm bg-red-600 hover:bg-red-700 flex items-center gap-1"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category Filter */}
       <div className="max-w-7xl mx-auto px-6 py-4">
@@ -164,12 +379,24 @@ const FeedView = ({ theme, toggleTheme }) => {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {continueLearning.map((resource) => (
-                <ResourceCard
-                  key={resource.id}
-                  resource={resource}
-                  onDelete={handleDeleteResource}
-                  onUpdateStatus={handleUpdateStatus}
-                />
+                <div key={resource.id} className="relative">
+                  {selectionMode && (
+                    <div className="absolute top-4 left-4 z-10">
+                      <input
+                        type="checkbox"
+                        checked={selectedResources.includes(resource.id)}
+                        onChange={() => handleToggleSelection(resource.id)}
+                        className="w-6 h-6 rounded border-2 border-gray-300 dark:border-gray-600 cursor-pointer"
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
+                  )}
+                  <ResourceCard
+                    resource={resource}
+                    onDelete={handleDeleteResource}
+                    onUpdateStatus={handleUpdateStatus}
+                  />
+                </div>
               ))}
             </div>
           </div>
@@ -213,12 +440,24 @@ const FeedView = ({ theme, toggleTheme }) => {
             </div>
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {filteredResources.map((resource) => (
-                <ResourceCard
-                  key={resource.id}
-                  resource={resource}
-                  onDelete={handleDeleteResource}
-                  onUpdateStatus={handleUpdateStatus}
-                />
+                <div key={resource.id} className="relative">
+                  {selectionMode && (
+                    <div className="absolute top-4 left-4 z-10">
+                      <input
+                        type="checkbox"
+                        checked={selectedResources.includes(resource.id)}
+                        onChange={() => handleToggleSelection(resource.id)}
+                        className="w-6 h-6 rounded border-2 border-gray-300 dark:border-gray-600 cursor-pointer"
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
+                  )}
+                  <ResourceCard
+                    resource={resource}
+                    onDelete={handleDeleteResource}
+                    onUpdateStatus={handleUpdateStatus}
+                  />
+                </div>
               ))}
             </div>
           </>

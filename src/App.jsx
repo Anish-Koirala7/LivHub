@@ -5,6 +5,7 @@ import DetailView from './pages/DetailView';
 import SettingsView from './pages/SettingsView';
 import CollectionsView from './pages/CollectionsView';
 import CollectionDetailView from './pages/CollectionDetailView';
+import DashboardView from './pages/DashboardView';
 
 function App() {
   const [theme, setTheme] = useState('light');
@@ -36,6 +37,7 @@ function App() {
         <Routes>
           <Route path="/" element={<FeedView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/resource/:id" element={<DetailView theme={theme} toggleTheme={toggleTheme} />} />
+          <Route path="/dashboard" element={<DashboardView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/settings" element={<SettingsView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/collections" element={<CollectionsView theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/collection/:id" element={<CollectionDetailView theme={theme} toggleTheme={toggleTheme} />} />

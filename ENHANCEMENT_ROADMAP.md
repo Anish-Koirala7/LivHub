@@ -1,15 +1,33 @@
 # ResourceHub Enhancement Roadmap
 ## From v0.1 (10/100 points) → v1.0 (100/100 points)
 
-**Current Version:** v0.6.1 (50 points earned)  
-**Status:** ✅ Phases 1-3 Complete with Bug Fixes  
-**Last Updated:** December 18, 2025
+**Current Version:** v0.8.0 (46 points earned)  
+**Status:** ✅ Phases 1-3 Complete, Phase 4.1 & 4.2 Complete  
+**Last Updated:** December 19, 2025
 
 ---
 
 ## ⚠️ Bug Fix Log
 
-### Critical Bug Fix - December 18, 2025 (-15 points, restored to 50)
+### Collections Bug Fix - December 19, 2025 (-10 points, 50 → 40)
+**Issue:** Collections table missing from existing databases
+- Users couldn't create, update, or delete collections
+- Error: "no such table: collections"
+
+**Root Cause:**
+- Database `createTables()` only ran for NEW databases
+- Existing databases didn't have collections tables created
+
+**Fix Applied:**
+- Modified `database.js init()` to run `createTables()` for existing databases
+- All tables use `CREATE TABLE IF NOT EXISTS` so safe to run multiple times
+- Collections now work for all users
+
+**Points:** 50 → 40 (-10 for bug)
+
+---
+
+### Critical Bug Fix - December 18, 2025 (-15 points, 65 → 50)
 **Issue:** UpdateResource handler was binding undefined values to SQL queries, causing:
 - "Wrong API use : tried to bind a value of an unknown type (undefined)" errors
 - Failed resource updates
@@ -39,12 +57,12 @@
 | Phase 0 | MVP Complete | 10 | ✅ DONE |
 | Phase 1 | Core UX Improvements | 20 | ✅ DONE |
 | Phase 2 | Smart Features | 20 | ✅ DONE |
-| Phase 3 | Advanced Organization | 15 | ⚠️ DONE (Bug Fixed) |
-| Phase 4 | Enhanced Tracking | 15 | ⏳ Planned |
+| Phase 3 | Advanced Organization | 15 | ✅ DONE |
+| Phase 4 | Enhanced Tracking | 15 | 🔄 IN PROGRESS (12/15) |
 | Phase 5 | Integration & Automation | 10 | ⏳ Planned |
 | Phase 6 | Collaboration & Sync | 10 | 🎁 Optional |
 | Phase 7 | Polish & Performance | 10 | ⏳ Planned |
-| **TOTAL** | | **100+** | **50% Complete** |
+| **TOTAL** | | **100+** | **46% Complete** |
 
 ---
 
@@ -310,37 +328,29 @@ CREATE TABLE collections (
 ## 🎯 Phase 4: Enhanced Tracking (15 points)
 
 ### 4.1 Activity Dashboard (8 points)
-**Status:** ⏳ NOT STARTED  
+**Status:** ✅ COMPLETE  
 **Priority:** 🟡 HIGH  
-**Estimated Time:** 4-5 hours
+**Completed:** December 19, 2025
 
-**Requirements:**
-- [ ] Create Dashboard page/tab
-- [ ] Progress over time line chart
-- [ ] Resources by category pie chart
-- [ ] Completion rate bar chart
-- [ ] Streak calendar (GitHub-style heatmap)
-- [ ] Recent activity timeline
-- [ ] Learning time estimates
-- [ ] Interactive charts (click to filter)
-- [ ] Date range selector
-- [ ] Export dashboard as image/PDF
-
-**Charts to Implement:**
-- Line chart: Resources added/completed over time
-- Pie chart: Category distribution
-- Bar chart: Progress by category
-- Heatmap: Activity calendar
-- Stats cards: Total, in progress, completed, streak
-
-**Library:**
-- Use Recharts or Chart.js for visualizations
+**Implemented Features:**
+- ✅ Created DashboardView page with full analytics
+- ✅ Progress over time line chart (added vs completed)
+- ✅ Category distribution pie chart
+- ✅ Completion rate by category bar chart
+- ✅ Stats cards (total, in progress, completed, streak)
+- ✅ Streak calculator (consecutive days with activity)
+- ✅ Recent activity timeline (last 10 resources)
+- ✅ Date range selector (7/30/90/365 days)
+- ✅ Interactive charts with hover tooltips
+- ✅ Responsive design with Recharts library
+- ✅ Dashboard navigation from FeedView header
 
 **Implementation Notes:**
-- Create `src/pages/DashboardView.jsx`
-- Query database for statistics
-- Calculate trends and insights
-- Make charts responsive
+- File: `src/pages/DashboardView.jsx` (429 lines)
+- Library: Recharts for all visualizations
+- Real-time data from database
+- Calculates trends automatically
+- Dark mode support for all charts
 
 **Acceptance Criteria:**
 - ✅ Dashboard is visually appealing
@@ -351,30 +361,39 @@ CREATE TABLE collections (
 ---
 
 ### 4.2 Resource Timeline (4 points)
-**Status:** ⏳ NOT STARTED  
+**Status:** ✅ COMPLETE  
 **Priority:** 🟢 MEDIUM  
-**Estimated Time:** 2 hours
+**Completed:** December 19, 2025
 
-**Requirements:**
-- [ ] Track activity history for each resource
-- [ ] Show timeline in detail view
-- [ ] Record events: Created, Started, Progress updated, Completed
-- [ ] Show date/time for each event
-- [ ] Add notes history (who changed what when)
-- [ ] Visual timeline component
-- [ ] "Activity" tab in detail view
+**Implemented Features:**
+- ✅ Created resource_history table in database
+- ✅ Automatic history tracking on create/update/complete
+- ✅ ResourceTimeline component with visual timeline
+- ✅ Shows all events: Created, Started, Progress, Completed, Edited
+- ✅ Event icons and color coding
+- ✅ Relative timestamps (e.g., "2 hours ago")
+- ✅ Event details (status, progress, rating changes)
+- ✅ Integrated into DetailView
+- ✅ Auto-refreshes after updates
 
 **Database Schema:**
 ```sql
 CREATE TABLE resource_history (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   resource_id INTEGER,
-  event_type TEXT, -- 'created', 'started', 'progress', 'completed', 'edited'
-  event_data TEXT, -- JSON with details
-  timestamp TEXT,
-  FOREIGN KEY (resource_id) REFERENCES resources(id)
+  event_type TEXT NOT NULL,
+  event_data TEXT,
+  timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE
 );
 ```
+
+**Implementation Notes:**
+- Component: `src/components/ResourceTimeline.jsx` (162 lines)
+- Database methods: `addResourceHistory()`, `getResourceHistory()`
+- Automatic tracking in `createResource()` and `updateResource()`
+- Event types: created, started, progress, completed, edited
+- Timeline appears in DetailView above recommendations
 
 **Acceptance Criteria:**
 - ✅ Timeline shows all events
