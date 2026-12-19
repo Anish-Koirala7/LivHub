@@ -36,6 +36,10 @@ class ExtensionServer {
       }
     });
 
+    this.server.on('error', (error) => {
+      console.error('Extension server error:', error.message);
+    });
+
     this.server.listen(this.port, () => {
       console.log(`Extension server running on http://localhost:${this.port}`);
     });

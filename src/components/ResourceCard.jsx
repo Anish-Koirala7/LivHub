@@ -85,9 +85,7 @@ const ResourceCard = ({ resource, onDelete, onUpdateStatus }) => {
   };
 
   const handleOpen = () => {
-    if (resource.source_path) {
-      window.electronAPI.openExternal(resource.source_path);
-    }
+    navigate(`/learn/${resource.id}`);
   };
 
   const handleMarkComplete = (e) => {

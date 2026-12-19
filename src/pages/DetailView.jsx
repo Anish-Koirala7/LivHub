@@ -4,6 +4,7 @@ import { ArrowLeft, Edit, Trash2, ExternalLink, Copy, Check, Calendar, Clock, Ta
 import Button from '../components/Button';
 import EditResourceModal from '../components/EditResourceModal';
 import ResourceCard from '../components/ResourceCard';
+import LinkedNotes from '../components/LinkedNotes';
 import ResourceTimeline from '../components/ResourceTimeline';
 import ThumbnailDisplay from '../components/ThumbnailDisplay';
 import { useToast } from '../context/ToastContext';
@@ -105,9 +106,10 @@ const DetailView = ({ theme, toggleTheme }) => {
     }
   };
 
-  const handleOpenExternal = () => {
+  const handleOpenExternal = async () => {
     if (resource.source_path) {
-      window.electronAPI.openExternal(resource.source_path);
+      const result = await window.electronAPI.openSource(resource.source_path);
+      if (!result.success) toast.error(result.error);
     }
   };
 
@@ -361,12 +363,12 @@ const DetailView = ({ theme, toggleTheme }) => {
                   {copied ? 'Copied!' : 'Copy'}
                 </Button>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   onClick={handleOpenExternal}
                   className="flex items-center gap-2"
                 >
                   <ExternalLink className="w-4 h-4" />
-                  Open
+                  Open outside app
                 </Button>
               </div>
             </div>
@@ -423,11 +425,13 @@ const DetailView = ({ theme, toggleTheme }) => {
           </div>
         </div>
 
-        {/* Notes Section */}
+        <LinkedNotes resourceId={parseInt(id)} />
+
+        {/* Quick Note Section */}
         <div className="card p-8">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-              📝 Notes
+              📝 Quick note
             </h2>
             {!editingNotes && (
               <Button
@@ -436,7 +440,7 @@ const DetailView = ({ theme, toggleTheme }) => {
                 className="flex items-center gap-2"
               >
                 <Edit className="w-4 h-4" />
-                Edit Notes
+                Edit
               </Button>
             )}
           </div>
@@ -466,7 +470,7 @@ const DetailView = ({ theme, toggleTheme }) => {
             <div className="text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
               {resource.notes || (
                 <div className="text-gray-500 dark:text-gray-400 italic">
-                  No notes yet. Click "Edit Notes" to add your thoughts, key takeaways, or progress updates.
+                  A short description or reminder. Use Notes above for full study notes.
                 </div>
               )}
             </div>
@@ -526,7 +530,7 @@ const DetailView = ({ theme, toggleTheme }) => {
         onClose={() => setShowConfirmDelete(false)}
         onConfirm={confirmDelete}
         title="Delete Resource?"
-        message="This action cannot be undone. The resource will be permanently deleted from your library."
+        message="This action cannot be undone. The resource will be permanently deleted from your library. Its notes stay in your notes vault."
         confirmText="Delete"
         type="danger"
       />

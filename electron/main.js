@@ -6,12 +6,17 @@ const MetadataFetcher = require('./metadataFetcher');
 const FileWatcher = require('./fileWatcher');
 const ExtensionServer = require('./extensionServer');
 const ThumbnailManager = require('./thumbnailManager');
+const NotesManager = require('./notesManager');
+const viewer = require('./viewer');
+
+viewer.registerScheme();
 
 let mainWindow;
 let db;
 let fileWatcher;
 let extensionServer;
 let thumbnailManager;
+let notesManager;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -27,6 +32,9 @@ function createWindow() {
       webSecurity: true,
       // Enable file path access for drag-and-drop
       enableWebSQL: false,
+      // In-app viewer: <webview> for websites, plugins for the PDF viewer
+      webviewTag: true,
+      plugins: true,
     },
     backgroundColor: '#F9FAFB',
     icon: path.join(__dirname, '../public/icon.png'),
@@ -40,6 +48,8 @@ function createWindow() {
     mainWindow.maximize(); // Start maximized
     mainWindow.show();
   });
+
+  viewer.guardMainWindow(mainWindow);
 
   // Load the app
   if (process.env.NODE_ENV === 'development') {
@@ -86,6 +96,11 @@ app.whenReady().then(async () => {
     callback({ path: thumbnailPath });
   });
   
+  // Notes vault and in-app viewer
+  notesManager = new NotesManager(db, path.dirname(db.dbPath));
+  viewer.setupFileProtocol(db, notesManager);
+  viewer.setupEmbeddedBrowser();
+
   // Set up IPC handlers
   setupIPCHandlers();
   
@@ -298,6 +313,7 @@ function setupIPCHandlers() {
     if (filePath) {
       const fs = require('fs');
       fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+      notesManager.backupFiles(filePath);
       return { success: true, path: filePath };
     }
     return { success: false };
@@ -313,13 +329,77 @@ function setupIPCHandlers() {
     if (filePaths && filePaths.length > 0) {
       const fs = require('fs');
       const data = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
+      notesManager.restoreFiles(filePaths[0]);
       db.importData(data);
       return { success: true };
     }
     return { success: false };
   });
 
+  // Notes
+  ipcMain.handle('notes:list', (event, filters) => db.getNotes(filters));
+  ipcMain.handle('notes:get', (event, id) => db.getNoteById(id));
+  ipcMain.handle('notes:create', (event, note) => db.createNote(note));
+  ipcMain.handle('notes:update', (event, id, updates) => db.updateNote(id, updates));
+  ipcMain.handle('notes:delete', (event, id) => notesManager.deleteNote(id));
+  ipcMain.handle('notes:saveImage', (event, data, extension) => notesManager.storeImage(data, extension));
+  ipcMain.handle('notes:importPaths', (event, paths, resourceId) => notesManager.importFiles(paths, resourceId));
+
+  // Synchronous so the last edit is stored before the window closes
+  ipcMain.on('notes:updateSync', (event, id, updates) => {
+    db.updateNote(id, updates);
+    event.returnValue = true;
+  });
+
+  const imageExtensions = NotesManager.IMAGE_EXTS.map((ext) => ext.slice(1));
+
+  ipcMain.handle('notes:import', async (event, resourceId) => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Notes',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Notes', extensions: ['md', 'markdown', 'txt', 'html', 'htm', 'pdf', ...imageExtensions] },
+      ],
+    });
+    return notesManager.importFiles(filePaths, resourceId);
+  });
+
+  ipcMain.handle('notes:photosToPdf', async (event, resourceId) => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose photos of your handwritten pages',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Photos', extensions: imageExtensions }],
+    });
+    return filePaths.length ? notesManager.photosToPdf(filePaths, resourceId) : null;
+  });
+
+  ipcMain.handle('notes:export', async (event, id) => {
+    const note = db.getNoteById(id);
+    const defaultPath = notesManager.defaultFileName(note);
+    const { filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Note',
+      defaultPath,
+      filters: note.kind === 'note'
+        ? [{ name: 'Markdown', extensions: ['md'] }, { name: 'PDF', extensions: ['pdf'] }]
+        : [{ name: 'File', extensions: [path.extname(defaultPath).slice(1)] }],
+    });
+    if (!filePath) return { success: false };
+    await notesManager.exportNote(note, filePath);
+    return { success: true, path: filePath };
+  });
+
+  ipcMain.handle('notes:exportAll', async (event, resourceId) => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose where to export notes',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (!filePaths.length) return { success: false };
+    return { success: true, ...(await notesManager.exportAll(db.getNotes({ resourceId }), filePaths[0])) };
+  });
+
   // File operations
+  ipcMain.handle('resource:openSource', (event, source) => viewer.openSource(source));
+
   ipcMain.handle('shell:openExternal', async (event, url) => {
     await shell.openExternal(url);
     return true;

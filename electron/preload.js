@@ -51,6 +51,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setAutoImportTypes: (types) => ipcRenderer.invoke('fileWatcher:setTypes', types),
   onFileDetected: (callback) => ipcRenderer.on('file-detected', (event, data) => callback(data)),
   
+  // Notes
+  getNotes: (filters) => ipcRenderer.invoke('notes:list', filters),
+  getNote: (id) => ipcRenderer.invoke('notes:get', id),
+  createNote: (note) => ipcRenderer.invoke('notes:create', note),
+  updateNote: (id, updates) => ipcRenderer.invoke('notes:update', id, updates),
+  updateNoteSync: (id, updates) => ipcRenderer.sendSync('notes:updateSync', id, updates),
+  deleteNote: (id) => ipcRenderer.invoke('notes:delete', id),
+  saveNoteImage: (data, extension) => ipcRenderer.invoke('notes:saveImage', data, extension),
+  importNotes: (resourceId) => ipcRenderer.invoke('notes:import', resourceId),
+  importNotePaths: (paths, resourceId) => ipcRenderer.invoke('notes:importPaths', paths, resourceId),
+  photosToPdf: (resourceId) => ipcRenderer.invoke('notes:photosToPdf', resourceId),
+  exportNote: (id) => ipcRenderer.invoke('notes:export', id),
+  exportAllNotes: (resourceId) => ipcRenderer.invoke('notes:exportAll', resourceId),
+  
   // Settings
   getSetting: (key) => ipcRenderer.invoke('db:getSetting', key),
   setSetting: (key, value) => ipcRenderer.invoke('db:setSetting', key, value),
@@ -60,6 +74,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importData: (data) => ipcRenderer.invoke('db:importData', data),
   
   // File operations
+  openSource: (source) => ipcRenderer.invoke('resource:openSource', source),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   selectFile: () => ipcRenderer.invoke('dialog:selectFile'),
   

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder, Trash2, CheckSquare, Square, BarChart3, Keyboard } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, Moon, Sun, PlayCircle, Folder, Trash2, CheckSquare, Square, BarChart3, Keyboard, StickyNote } from 'lucide-react';
 import SearchBar from '../components/SearchBar';
 import CategoryFilter from '../components/CategoryFilter';
 import ResourceCard from '../components/ResourceCard';
@@ -380,6 +380,15 @@ const FeedView = ({ theme, toggleTheme }) => {
               ResourceHub
             </h1>
             <div className="flex items-center gap-2">
+              <Tooltip text="Notes vault (Ctrl+Shift+N)" position="bottom">
+                <button
+                  onClick={() => navigate('/notes')}
+                  aria-label="Notes vault"
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                >
+                  <StickyNote className="w-5 h-5" />
+                </button>
+              </Tooltip>
               <Tooltip text="Collections (Ctrl+Shift+C)" position="bottom">
                 <button
                   onClick={() => navigate('/collections')}
@@ -629,7 +638,7 @@ const FeedView = ({ theme, toggleTheme }) => {
         onClose={() => setConfirmDelete(null)}
         onConfirm={confirmDeleteResource}
         title="Delete Resource?"
-        message="This action cannot be undone. The resource will be permanently deleted from your library."
+        message="This action cannot be undone. The resource will be permanently deleted from your library. Its notes stay in your notes vault."
         confirmText="Delete"
         type="danger"
       />

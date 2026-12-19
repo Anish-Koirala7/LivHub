@@ -55,6 +55,12 @@ export const useKeyboardShortcuts = ({
         navigate('/collections');
       }
 
+      // Ctrl+Shift+N - Notes vault
+      if (e.ctrlKey && e.shiftKey && e.key === 'N' && !isInputFocused) {
+        e.preventDefault();
+        navigate('/notes');
+      }
+
       // Ctrl+1-5 - Category filters
       if (e.ctrlKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
         e.preventDefault();

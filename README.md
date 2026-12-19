@@ -10,7 +10,11 @@ A beautiful desktop application for managing all your learning resources, movies
 - **Advanced Filters**: Multi-select status, tags, ratings with powerful sorting
 - **Instant Search**: Find any resource quickly with real-time search
 - **Progress Tracking**: Track your progress on courses, books, and more
-- **Notes & Tags**: Add personal notes and organize with tags
+- **Learning Workspace**: Watch, read or browse a resource with your notes beside it, in one window
+- **In-App Viewer**: Websites, YouTube, PDFs, videos, audio, images and text files open inside the app
+- **Notes Vault**: Rich-text notes linked to resources, plus PDFs, images and photos of handwritten pages
+- **Import & Export Notes**: Import Markdown, text, HTML, PDF and images; export to Markdown or PDF
+- **Tags & Quick Notes**: Organize with tags and add a short note to any resource
 - **Collections**: Organize resources into custom playlists/folders
 - **Smart Recommendations**: Get similar resources based on tags and interests
 - **Activity Dashboard**: Visualize your progress with charts and analytics
@@ -106,6 +110,14 @@ npm run package:win
 ## 🎯 Usage
 
 ### Desktop App
+
+#### Learning and Taking Notes
+- Click **Open** on a card to open its workspace: the resource on the left, its notes on the right. Drag the divider, or use the layout buttons to show only one side.
+- Notes save as you type. Paste or drop images into a note; Ctrl+click a link to open it.
+- **Import** accepts Markdown, text, HTML, PDF and images (or drop files on the notes list). For Notion, export as *Markdown & CSV*, unzip it, then import the `.md` files.
+- The **camera** button combines photos of paper notes into one PDF.
+- **Notes vault** (Ctrl+Shift+N) searches every note. Deleting a resource keeps its notes there.
+- Settings > Export Data writes note files to a `-files` folder beside the JSON backup. Keep the two together.
 
 #### Adding Resources
 1. Click the "+ Add New" button (or press `Ctrl+N`)

@@ -28,6 +28,7 @@ const KeyboardShortcuts = ({ onClose }) => {
     { key: 'Ctrl+5', action: 'Show Articles', category: 'Navigation' },
     { key: 'Ctrl+D', action: 'Open dashboard', category: 'Navigation' },
     { key: 'Ctrl+Shift+C', action: 'View collections', category: 'Navigation' },
+    { key: 'Ctrl+Shift+N', action: 'Open notes vault', category: 'Navigation' },
     { key: 'Delete', action: 'Delete selected resource', category: 'Actions' },
     { key: 'Enter', action: 'Open selected resource', category: 'Actions' },
     { key: '?', action: 'Show this help dialog', category: 'Help' },

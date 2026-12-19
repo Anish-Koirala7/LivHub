@@ -149,6 +149,22 @@ class ResourceDatabase {
       )
     `);
 
+    // Notes: rich text written in the app, or a PDF/image stored in the notes folder
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource_id INTEGER,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'note',
+        content TEXT DEFAULT '',
+        plain_text TEXT DEFAULT '',
+        file_name TEXT,
+        date_created TEXT DEFAULT CURRENT_TIMESTAMP,
+        date_modified TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE SET NULL
+      )
+    `);
+
     // Insert default settings
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'light')");
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultView', 'all')");
@@ -157,7 +173,16 @@ class ResourceDatabase {
   saveDatabase() {
     const data = this.db.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(this.dbPath, buffer);
+    // Write beside the database and swap, so a crash mid-write cannot corrupt it
+    const tempPath = `${this.dbPath}.tmp`;
+    fs.writeFileSync(tempPath, buffer);
+    try {
+      fs.renameSync(tempPath, this.dbPath);
+    } catch (error) {
+      // Windows can briefly lock the target (antivirus, backup tools)
+      fs.writeFileSync(this.dbPath, buffer);
+      fs.rmSync(tempPath, { force: true });
+    }
   }
 
   // Resource CRUD operations
@@ -332,11 +357,88 @@ class ResourceDatabase {
   }
 
   deleteResource(id) {
+    // Notes outlive their resource: they stay in the vault, unlinked
+    this.db.run('UPDATE notes SET resource_id = NULL WHERE resource_id = ?', [id]);
     const stmt = this.db.prepare('DELETE FROM resources WHERE id = ?');
     stmt.run([id]);
     stmt.free();
     this.saveDatabase();
     return true;
+  }
+
+  // Notes
+  queryAll(sql, params = []) {
+    const stmt = this.db.prepare(sql);
+    stmt.bind(params);
+    const rows = [];
+    while (stmt.step()) rows.push(stmt.getAsObject());
+    stmt.free();
+    return rows;
+  }
+
+  /** List notes without their full content. filters: { resourceId, query } */
+  getNotes(filters = {}) {
+    let where = 'WHERE 1=1';
+    const params = [];
+    if (filters.resourceId) {
+      where += ' AND n.resource_id = ?';
+      params.push(filters.resourceId);
+    }
+    if (filters.query) {
+      const like = `%${filters.query.replace(/[\\%_]/g, '\\$&')}%`;
+      where += " AND (n.title LIKE ? ESCAPE '\\' OR n.plain_text LIKE ? ESCAPE '\\' OR r.title LIKE ? ESCAPE '\\')";
+      params.push(like, like, like);
+    }
+    return this.queryAll(`
+      SELECT n.id, n.resource_id, n.title, n.kind, n.date_created, n.date_modified,
+             substr(n.plain_text, 1, 160) as snippet, r.title as resource_title
+      FROM notes n
+      LEFT JOIN resources r ON n.resource_id = r.id
+      ${where}
+      ORDER BY n.date_modified DESC, n.id DESC
+    `, params);
+  }
+
+  getNoteById(id) {
+    return this.queryAll(`
+      SELECT n.*, r.title as resource_title
+      FROM notes n
+      LEFT JOIN resources r ON n.resource_id = r.id
+      WHERE n.id = ?
+    `, [id])[0] || null;
+  }
+
+  createNote({ title, kind, content, plain_text, file_name, resource_id, date_created, date_modified }) {
+    this.db.run(`
+      INSERT INTO notes (title, kind, content, plain_text, file_name, resource_id, date_created, date_modified)
+      VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+    `, [title || 'Untitled', kind || 'note', content || '', plain_text || '', file_name || null,
+      resource_id || null, date_created || null, date_modified || null]);
+    const { id } = this.queryAll('SELECT last_insert_rowid() as id')[0];
+    this.saveDatabase();
+    return id;
+  }
+
+  updateNote(id, updates) {
+    const fields = ['title', 'content', 'plain_text', 'resource_id'].filter((f) => updates[f] !== undefined);
+    if (fields.length === 0) return;
+    this.db.run(
+      `UPDATE notes SET ${fields.map((f) => `${f} = ?`).join(', ')}, date_modified = CURRENT_TIMESTAMP WHERE id = ?`,
+      [...fields.map((f) => updates[f]), id]
+    );
+    this.saveDatabase();
+  }
+
+  deleteNote(id) {
+    this.db.run('DELETE FROM notes WHERE id = ?', [id]);
+    this.saveDatabase();
+  }
+
+  isNoteFileUsed(fileName) {
+    return this.queryAll(
+      'SELECT 1 FROM notes WHERE file_name = ? OR instr(content, ?) > 0 LIMIT 1',
+      [fileName, fileName]
+    ).length > 0;
   }
 
   // Tag operations
@@ -483,12 +585,14 @@ class ResourceDatabase {
       resources,
       tags,
       settings,
+      notes: this.queryAll('SELECT * FROM notes ORDER BY id'),
       exportDate: new Date().toISOString()
     };
   }
 
   importData(data) {
-    const { resources } = data;
+    const { resources, notes } = data;
+    const newIds = new Map();
     
     // Import resources
     if (resources) {
@@ -496,7 +600,14 @@ class ResourceDatabase {
         const tagArray = resource.tags ? resource.tags.split(',') : [];
         const res = { ...resource, tags: tagArray };
         delete res.id;
-        this.createResource(res);
+        newIds.set(resource.id, this.createResource(res));
+      });
+    }
+
+    // Import notes, pointing them at the newly created resources
+    if (notes) {
+      notes.forEach(note => {
+        this.createNote({ ...note, resource_id: newIds.get(note.resource_id) });
       });
     }
   }
@@ -887,6 +998,7 @@ class ResourceDatabase {
     if (this.db) {
       this.saveDatabase();
       this.db.close();
+      this.db = null;
     }
   }
 }
