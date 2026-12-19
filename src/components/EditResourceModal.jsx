@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Link as LinkIcon, File, FolderOpen } from 'lucide-react';
 import Button from './Button';
+import ThumbnailUploader from './ThumbnailUploader';
 
 const EditResourceModal = ({ resource, onClose, onSuccess }) => {
   const [formData, setFormData] = useState({
@@ -228,6 +229,27 @@ const EditResourceModal = ({ resource, onClose, onSuccess }) => {
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
               Separate tags with commas
             </p>
+          </div>
+
+          {/* Thumbnail Uploader */}
+          <div>
+            <ThumbnailUploader
+              resource={resource}
+              onUploadSuccess={(path) => {
+                // Thumbnail uploaded successfully, trigger success callback to refresh data
+                console.log('Thumbnail uploaded:', path);
+                if (onSuccess) {
+                  onSuccess();
+                }
+              }}
+              onRemoveSuccess={() => {
+                // Thumbnail removed successfully, trigger success callback to refresh data
+                console.log('Thumbnail removed');
+                if (onSuccess) {
+                  onSuccess();
+                }
+              }}
+            />
           </div>
 
           {/* Status */}

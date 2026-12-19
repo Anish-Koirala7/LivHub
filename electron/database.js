@@ -49,6 +49,7 @@ class ResourceDatabase {
         source_type TEXT,
         source_path TEXT,
         thumbnail_url TEXT,
+        custom_thumbnail TEXT DEFAULT NULL,
         category TEXT,
         status TEXT DEFAULT 'want_to_start',
         progress INTEGER DEFAULT 0,
@@ -60,6 +61,17 @@ class ResourceDatabase {
         metadata TEXT
       )
     `);
+
+    // Add custom_thumbnail column to existing databases (migration)
+    try {
+      this.db.run(`ALTER TABLE resources ADD COLUMN custom_thumbnail TEXT DEFAULT NULL`);
+      console.log('Added custom_thumbnail column to existing database');
+    } catch (error) {
+      // Column already exists, ignore error
+      if (!error.message.includes('duplicate column name')) {
+        console.error('Error adding custom_thumbnail column:', error);
+      }
+    }
 
     // Create tags table
     this.db.run(`
@@ -836,6 +848,39 @@ class ResourceDatabase {
       current: count,
       progress: goal.target > 0 ? Math.min(Math.round((count / goal.target) * 100), 100) : 0,
     };
+  }
+
+  // Thumbnail management methods
+  updateResourceThumbnail(resourceId, thumbnailPath) {
+    const stmt = this.db.prepare(`
+      UPDATE resources 
+      SET custom_thumbnail = ?, date_modified = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `);
+    stmt.run([thumbnailPath, resourceId]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  removeResourceThumbnail(resourceId) {
+    const stmt = this.db.prepare(`
+      UPDATE resources 
+      SET custom_thumbnail = NULL, date_modified = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `);
+    stmt.run([resourceId]);
+    stmt.free();
+    this.saveDatabase();
+  }
+
+  getAllResourceIds() {
+    const stmt = this.db.prepare('SELECT id FROM resources');
+    const ids = [];
+    while (stmt.step()) {
+      ids.push(stmt.getAsObject().id);
+    }
+    stmt.free();
+    return ids;
   }
 
   close() {

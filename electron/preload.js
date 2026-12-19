@@ -66,6 +66,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Metadata operations
   fetchMetadata: (url) => ipcRenderer.invoke('metadata:fetch', url),
   
+  // Thumbnail operations
+  uploadThumbnail: (resourceId, sourcePath) => ipcRenderer.invoke('thumbnail:upload', resourceId, sourcePath),
+  removeThumbnail: (resourceId) => ipcRenderer.invoke('thumbnail:remove', resourceId),
+  verifyThumbnail: (thumbnailPath) => ipcRenderer.invoke('thumbnail:verify', thumbnailPath),
+  getThumbnailAbsolutePath: (thumbnailPath) => ipcRenderer.invoke('thumbnail:getAbsolutePath', thumbnailPath),
+  getThumbnailStorageInfo: () => ipcRenderer.invoke('thumbnail:getStorageInfo'),
+  selectImage: () => ipcRenderer.invoke('dialog:selectImage'),
+  
   // App operations
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
 });

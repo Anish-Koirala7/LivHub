@@ -43,3 +43,7 @@ coverage/
 
 # Electron
 out/
+
+#project structure
+project-structure.txt
+project_md/

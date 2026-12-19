@@ -1,14 +1,17 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification, protocol } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const ResourceDatabase = require('./database');
 const MetadataFetcher = require('./metadataFetcher');
 const FileWatcher = require('./fileWatcher');
 const ExtensionServer = require('./extensionServer');
+const ThumbnailManager = require('./thumbnailManager');
 
 let mainWindow;
 let db;
 let fileWatcher;
 let extensionServer;
+let thumbnailManager;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -55,6 +58,33 @@ app.whenReady().then(async () => {
   // Initialize database
   db = new ResourceDatabase();
   await db.init();
+  
+  // Initialize thumbnail manager
+  thumbnailManager = new ThumbnailManager(db.dbPath);
+  
+  // Clean up orphaned thumbnails on startup
+  setTimeout(async () => {
+    const deletedCount = await thumbnailManager.cleanupOrphans(() => db.getAllResourceIds());
+    if (deletedCount > 0) {
+      console.log(`Cleaned up ${deletedCount} orphaned thumbnails`);
+    }
+  }, 2000);
+  
+  // Register custom protocol for thumbnails
+  protocol.registerFileProtocol('thumbnail', (request, callback) => {
+    const url = request.url.replace('thumbnail://', '');
+    const thumbnailPath = path.join(app.getPath('userData'), url);
+    
+    // Security check: ensure the path is within the thumbnails directory
+    const thumbnailDir = path.join(app.getPath('userData'), 'thumbnails');
+    if (!thumbnailPath.startsWith(thumbnailDir)) {
+      console.error('Invalid thumbnail path:', thumbnailPath);
+      callback({ error: -10 }); // ACCESS_DENIED
+      return;
+    }
+    
+    callback({ path: thumbnailPath });
+  });
   
   // Set up IPC handlers
   setupIPCHandlers();
@@ -315,5 +345,51 @@ function setupIPCHandlers() {
   // Metadata fetching
   ipcMain.handle('metadata:fetch', async (event, url) => {
     return await MetadataFetcher.fetchMetadata(url);
+  });
+
+  // Thumbnail operations
+  ipcMain.handle('thumbnail:upload', async (event, resourceId, sourcePath) => {
+    try {
+      const relativePath = await thumbnailManager.uploadThumbnail(resourceId, sourcePath);
+      db.updateResourceThumbnail(resourceId, relativePath);
+      return { success: true, path: relativePath };
+    } catch (error) {
+      console.error('Thumbnail upload error:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('thumbnail:remove', async (event, resourceId) => {
+    try {
+      await thumbnailManager.removeThumbnail(resourceId);
+      db.removeResourceThumbnail(resourceId);
+      return { success: true };
+    } catch (error) {
+      console.error('Thumbnail remove error:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('thumbnail:verify', (event, thumbnailPath) => {
+    return thumbnailManager.verifyThumbnailExists(thumbnailPath);
+  });
+
+  ipcMain.handle('thumbnail:getAbsolutePath', (event, thumbnailPath) => {
+    return thumbnailManager.getAbsolutePath(thumbnailPath);
+  });
+
+  ipcMain.handle('thumbnail:getStorageInfo', () => {
+    return thumbnailManager.getStorageInfo();
+  });
+
+  ipcMain.handle('dialog:selectImage', async () => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Thumbnail Image',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }
+      ]
+    });
+    return filePaths && filePaths.length > 0 ? filePaths[0] : null;
   });
 }

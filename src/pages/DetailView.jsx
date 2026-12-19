@@ -5,6 +5,7 @@ import Button from '../components/Button';
 import EditResourceModal from '../components/EditResourceModal';
 import ResourceCard from '../components/ResourceCard';
 import ResourceTimeline from '../components/ResourceTimeline';
+import ThumbnailDisplay from '../components/ThumbnailDisplay';
 import { useToast } from '../context/ToastContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { SkeletonDetail } from '../components/SkeletonLoader';
@@ -256,6 +257,15 @@ const DetailView = ({ theme, toggleTheme }) => {
       <main className="max-w-5xl mx-auto px-6 py-8">
         {/* Title and Basic Info */}
         <div className="card p-8 mb-6">
+          {/* Thumbnail Section */}
+          <div className="mb-6">
+            <ThumbnailDisplay 
+              resource={resource} 
+              size="large"
+              className="max-w-2xl mx-auto"
+            />
+          </div>
+
           <div className="flex items-start gap-4 mb-6">
             <div className="text-6xl">{getCategoryIcon(resource.category)}</div>
             <div className="flex-1">
