@@ -1,15 +1,1 @@
-<!-- Icon 128x128 -->
-<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="grad128" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#667eea;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#764ba2;stop-opacity:1" />
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="20" fill="url(#grad128)"/>
-  <g transform="translate(24, 32)">
-    <path d="M0 8h80M0 24h80M0 40h80M0 56h48" stroke="white" stroke-width="6" stroke-linecap="round"/>
-    <circle cx="68" cy="56" r="8" fill="white"/>
-  </g>
-  <text x="64" y="100" font-family="Arial, sans-serif" font-size="16" fill="white" text-anchor="middle" font-weight="bold">ResourceHub</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><rect width="128" height="128" rx="28" fill="#147a67"/><path d="M36 26h56a6 6 0 0 1 6 6v70L64 80 30 102V32a6 6 0 0 1 6-6z" fill="#fff"/></svg>

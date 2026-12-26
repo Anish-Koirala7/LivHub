@@ -2,10 +2,16 @@ const initSqlJs = require('sql.js');
 const path = require('path');
 const { app } = require('electron');
 const fs = require('fs');
+const { randomUUID } = require('crypto');
+const { escapeHtml, htmlToText } = require('./noteFormats');
+
+// Raise this when migrate() gains a step
+const SCHEMA_VERSION = 3;
 
 class ResourceDatabase {
   constructor() {
     this.db = null;
+    this.batchDepth = 0;
     this.dbPath = null;
     this.ready = false;
   }
@@ -27,12 +33,19 @@ class ResourceDatabase {
     if (fs.existsSync(this.dbPath)) {
       const buffer = fs.readFileSync(this.dbPath);
       this.db = new SQL.Database(buffer);
+      const version = this.queryAll('PRAGMA user_version')[0].user_version;
+      if (version < SCHEMA_VERSION) {
+        // Keep an untouched copy of the library from before the upgrade
+        fs.copyFileSync(this.dbPath, path.join(userDataPath, `resources.before-upgrade-${SCHEMA_VERSION}.db`));
+      }
       // Run createTables to ensure all tables exist (CREATE IF NOT EXISTS)
       this.createTables();
+      this.migrate(version);
       this.saveDatabase();
     } else {
       this.db = new SQL.Database();
       this.createTables();
+      this.migrate(0);
       this.saveDatabase();
     }
 
@@ -165,12 +178,83 @@ class ResourceDatabase {
       )
     `);
 
+    // Marked text in PDFs and books. uid stays the same in backups, so notes can refer to it.
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS highlights (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uid TEXT NOT NULL UNIQUE,
+        resource_id INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        value TEXT NOT NULL,
+        rects TEXT,
+        text TEXT NOT NULL,
+        label TEXT DEFAULT '',
+        color TEXT DEFAULT 'yellow',
+        date_created TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE
+      )
+    `);
+
     // Insert default settings
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'light')");
     this.db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultView', 'all')");
   }
 
+  /** Bring a library from an older version up to date. Every step is safe to repeat. */
+  migrate(version) {
+    const addColumn = (table, column, definition) => {
+      const exists = this.queryAll(`PRAGMA table_info(${table})`).some((c) => c.name === column);
+      if (!exists) this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    };
+    addColumn('resources', 'resume', 'TEXT'); // where the user left off, as JSON
+    addColumn('collection_resources', 'position', 'INTEGER'); // playlist order
+    addColumn('notes', 'indexed', 'INTEGER DEFAULT 0'); // text of PDFs and images extracted
+
+    addColumn('notes', 'uid', 'TEXT'); // what links between notes point to; survives backups
+    for (const { id } of this.queryAll('SELECT id FROM notes WHERE uid IS NULL')) {
+      this.db.run('UPDATE notes SET uid = ? WHERE id = ?', [randomUUID(), id]);
+    }
+
+    if (version < 2) {
+      // The file watcher used to save categories the filters do not know
+      const categories = { Course: 'learning', Video: 'movie', Book: 'book', Project: 'other', Other: 'other' };
+      for (const [from, to] of Object.entries(categories)) {
+        this.db.run('UPDATE resources SET category = ? WHERE category = ?', [to, from]);
+      }
+      // Deleting used to leave links to resources that no longer exist
+      for (const table of ['resource_tags', 'collection_resources', 'resource_history']) {
+        this.db.run(`DELETE FROM ${table} WHERE resource_id NOT IN (SELECT id FROM resources)`);
+      }
+      this.db.run('DELETE FROM collection_resources WHERE collection_id NOT IN (SELECT id FROM collections)');
+      this.db.run("UPDATE resources SET progress = 100 WHERE status = 'completed'");
+      this.db.run("UPDATE resources SET date_completed = date_modified WHERE status = 'completed' AND date_completed IS NULL");
+    }
+    this.db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
+
+  /** Group many changes into a single write, undone together if one fails. */
+  batch(work) {
+    const outermost = this.batchDepth === 0;
+    if (outermost) this.db.run('BEGIN');
+    this.batchDepth++;
+    let result;
+    try {
+      result = work();
+    } catch (error) {
+      this.batchDepth--;
+      if (outermost) this.db.run('ROLLBACK');
+      throw error;
+    }
+    this.batchDepth--;
+    if (outermost) {
+      this.db.run('COMMIT');
+      this.saveDatabase();
+    }
+    return result;
+  }
+
   saveDatabase() {
+    if (!this.db || this.batchDepth > 0) return;
     const data = this.db.export();
     const buffer = Buffer.from(data);
     // Write beside the database and swap, so a crash mid-write cannot corrupt it
@@ -224,35 +308,47 @@ class ResourceDatabase {
   }
 
   createResource(resource) {
-    const { title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, tags } = resource;
-    
-    const stmt = this.db.prepare(`
-      INSERT INTO resources (title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, date_added, date_modified)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-    `);
-    
-    stmt.run([title, type, source_type || 'manual', source_path || '', thumbnail_url || '', category, status || 'want_to_start', progress || 0, notes || '', rating || null, metadata || '']);
-    stmt.free();
-    
-    // Get the last inserted ID
-    const idStmt = this.db.prepare("SELECT last_insert_rowid() as id");
-    idStmt.step();
-    const lastId = idStmt.getAsObject().id;
-    idStmt.free();
-    
-    // Add tags if provided
-    if (tags && tags.length > 0) {
-      this.addTagsToResource(lastId, tags);
-    }
-    
-    // Track creation in history
-    this.addResourceHistory(lastId, 'created', { title, category, status });
-    
+    return this.batch(() => {
+      const { title, type, source_type, source_path, thumbnail_url, category, status, notes, rating, metadata, tags } = resource;
+      const completed = status === 'completed';
+      this.db.run(`
+        INSERT INTO resources (title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, date_completed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${completed ? 'CURRENT_TIMESTAMP' : 'NULL'})
+      `, [title, type || category || 'other', source_type || 'manual', source_path || '', thumbnail_url || '', category || 'other',
+        status || 'want_to_start', completed ? 100 : Number(resource.progress) || 0, notes || '', Number(rating) || null, metadata || '']);
+      const { id } = this.queryAll('SELECT last_insert_rowid() as id')[0];
+      if (tags && tags.length > 0) this.addTagsToResource(id, tags);
+      this.addResourceHistory(id, 'created', { title, category, status });
+      return id;
+    });
+  }
+
+  /** Find a saved resource with the same link or file, ignoring trivial differences. */
+  findBySource(source) {
+    const key = sourceKey(source);
+    if (!key) return null;
+    return this.queryAll("SELECT id, title, source_path FROM resources WHERE source_path != ''")
+      .find((r) => sourceKey(r.source_path) === key) || null;
+  }
+
+  /** Remember where the user stopped, without counting it as an edit. */
+  setResume(id, resume) {
+    this.db.run('UPDATE resources SET resume = ? WHERE id = ?', [resume ? JSON.stringify(resume) : null, id]);
     this.saveDatabase();
-    return lastId;
   }
 
   updateResource(id, updates) {
+    return this.batch(() => this.applyResourceUpdate(id, updates));
+  }
+
+  applyResourceUpdate(id, updates) {
+    const current = this.getResourceById(id);
+    if (!current) return false;
+    // A completed resource is always at 100%
+    if (updates.status === 'completed') updates = { ...updates, progress: 100 };
+    else if (updates.status && current.status === 'completed' && updates.progress === undefined) {
+      updates = { ...updates, progress: 0 };
+    }
     const { title, type, source_type, source_path, thumbnail_url, category, status, progress, notes, rating, metadata, tags } = updates;
     
     // Build dynamic UPDATE query with only provided fields
@@ -309,7 +405,7 @@ class ResourceDatabase {
     
     // Update completion date if status changed to completed
     if (status === 'completed') {
-      fields.push("date_completed = datetime('now')");
+      if (current.status !== 'completed') fields.push("date_completed = datetime('now')");
     } else if (status !== undefined && status !== 'completed') {
       // Clear completion date if status changed from completed to something else
       fields.push('date_completed = NULL');
@@ -339,14 +435,14 @@ class ResourceDatabase {
     
     // Track update in history
     const eventData = {};
-    if (status !== undefined) eventData.status = status;
-    if (progress !== undefined) eventData.progress = progress;
-    if (rating !== undefined) eventData.rating = rating;
-    if (notes !== undefined) eventData.notes_updated = true;
+    if (status !== undefined && status !== current.status) eventData.status = status;
+    if (progress !== undefined && Number(progress) !== current.progress) eventData.progress = Number(progress);
+    if (rating !== undefined && (Number(rating) || 0) !== (current.rating || 0)) eventData.rating = Number(rating);
+    if (notes !== undefined && notes !== (current.notes || '')) eventData.notes_updated = true;
     
-    const eventType = status === 'completed' ? 'completed' : 
-                     (status === 'in_progress' ? 'started' : 
-                     (progress !== undefined || notes !== undefined || rating !== undefined ? 'progress' : 'edited'));
+    const eventType = eventData.status === 'completed' ? 'completed' :
+                     (eventData.status === 'in_progress' ? 'started' :
+                     (Object.keys(eventData).length > 0 ? 'progress' : 'edited'));
     
     if (Object.keys(eventData).length > 0 || fields.length > 0) {
       this.addResourceHistory(id, eventType, eventData);
@@ -357,13 +453,24 @@ class ResourceDatabase {
   }
 
   deleteResource(id) {
-    // Notes outlive their resource: they stay in the vault, unlinked
-    this.db.run('UPDATE notes SET resource_id = NULL WHERE resource_id = ?', [id]);
-    const stmt = this.db.prepare('DELETE FROM resources WHERE id = ?');
-    stmt.run([id]);
-    stmt.free();
-    this.saveDatabase();
-    return true;
+    return this.batch(() => {
+      // Notes outlive their resource: they stay in the vault, unlinked
+      this.db.run('UPDATE notes SET resource_id = NULL WHERE resource_id = ?', [id]);
+      for (const table of ['resource_tags', 'collection_resources', 'resource_history', 'highlights']) {
+        this.db.run(`DELETE FROM ${table} WHERE resource_id = ?`, [id]);
+      }
+      this.db.run('DELETE FROM resources WHERE id = ?', [id]);
+      return true;
+    });
+  }
+
+  /** Remove everything the user has added. Settings stay. */
+  clearAll() {
+    this.batch(() => {
+      for (const table of ['resource_tags', 'collection_resources', 'resource_history', 'highlights', 'notes', 'goals', 'collections', 'tags', 'resources']) {
+        this.db.run(`DELETE FROM ${table}`);
+      }
+    });
   }
 
   // Notes
@@ -389,9 +496,14 @@ class ResourceDatabase {
       where += " AND (n.title LIKE ? ESCAPE '\\' OR n.plain_text LIKE ? ESCAPE '\\' OR r.title LIKE ? ESCAPE '\\')";
       params.push(like, like, like);
     }
+    // When searching, show the words around the match
+    const snippet = filters.query
+      ? 'substr(n.plain_text, max(1, instr(lower(n.plain_text), lower(?)) - 40), 160)'
+      : 'substr(n.plain_text, 1, 160)';
+    if (filters.query) params.unshift(filters.query);
     return this.queryAll(`
-      SELECT n.id, n.resource_id, n.title, n.kind, n.date_created, n.date_modified,
-             substr(n.plain_text, 1, 160) as snippet, r.title as resource_title
+      SELECT n.id, n.uid, n.resource_id, n.title, n.kind, n.date_created, n.date_modified,
+             ${snippet} as snippet, r.title as resource_title
       FROM notes n
       LEFT JOIN resources r ON n.resource_id = r.id
       ${where}
@@ -408,12 +520,40 @@ class ResourceDatabase {
     `, [id])[0] || null;
   }
 
-  createNote({ title, kind, content, plain_text, file_name, resource_id, date_created, date_modified }) {
+  getNoteByUid(uid) {
+    const found = this.queryAll('SELECT id FROM notes WHERE uid = ?', [uid])[0];
+    return found ? this.getNoteById(found.id) : null;
+  }
+
+  /** Notes that contain a link to this one. */
+  getBacklinks(id) {
+    return this.queryAll(`
+      SELECT n.id, n.title, r.title as resource_title
+      FROM notes n
+      LEFT JOIN resources r ON n.resource_id = r.id
+      JOIN notes target ON target.id = ?
+      WHERE n.id != target.id AND instr(n.content, 'data-note="' || target.uid || '"') > 0
+      ORDER BY n.title
+    `, [id]);
+  }
+
+  /** Links show the title of their note, so they follow when it is renamed. */
+  relabelLinks(uid, title) {
+    const link = new RegExp(`(<span\\b[^>]*\\bdata-note="${uid}"[^>]*>)[^<]*(?=</span>)`, 'g');
+    for (const note of this.queryAll('SELECT id, content FROM notes WHERE instr(content, ?) > 0', [`data-note="${uid}"`])) {
+      const content = note.content.replace(link, (match, start) => start + escapeHtml(title));
+      if (content !== note.content) {
+        this.db.run('UPDATE notes SET content = ?, plain_text = ? WHERE id = ?', [content, htmlToText(content), note.id]);
+      }
+    }
+  }
+
+  createNote({ title, kind, content, plain_text, file_name, resource_id, date_created, date_modified, indexed }) {
     this.db.run(`
-      INSERT INTO notes (title, kind, content, plain_text, file_name, resource_id, date_created, date_modified)
-      VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
-    `, [title || 'Untitled', kind || 'note', content || '', plain_text || '', file_name || null,
-      resource_id || null, date_created || null, date_modified || null]);
+      INSERT INTO notes (uid, title, kind, content, plain_text, file_name, resource_id, date_created, date_modified, indexed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?)
+    `, [randomUUID(), title || 'Untitled', kind || 'note', content || '', plain_text || '', file_name || null,
+      resource_id || null, date_created || null, date_modified || null, indexed ? 1 : 0]);
     const { id } = this.queryAll('SELECT last_insert_rowid() as id')[0];
     this.saveDatabase();
     return id;
@@ -422,10 +562,24 @@ class ResourceDatabase {
   updateNote(id, updates) {
     const fields = ['title', 'content', 'plain_text', 'resource_id'].filter((f) => updates[f] !== undefined);
     if (fields.length === 0) return;
-    this.db.run(
-      `UPDATE notes SET ${fields.map((f) => `${f} = ?`).join(', ')}, date_modified = CURRENT_TIMESTAMP WHERE id = ?`,
-      [...fields.map((f) => updates[f]), id]
-    );
+    const before = this.queryAll('SELECT uid, title FROM notes WHERE id = ?', [id])[0];
+    if (!before) return;
+    this.batch(() => {
+      this.db.run(
+        `UPDATE notes SET ${fields.map((f) => `${f} = ?`).join(', ')}, date_modified = CURRENT_TIMESTAMP WHERE id = ?`,
+        [...fields.map((f) => updates[f]), id]
+      );
+      if (updates.title !== undefined && updates.title !== before.title) this.relabelLinks(before.uid, updates.title);
+    });
+  }
+
+  /** PDF and image notes whose text has not been extracted yet. */
+  getUnindexedNotes() {
+    return this.queryAll("SELECT id, kind FROM notes WHERE kind != 'note' AND COALESCE(indexed, 0) = 0 ORDER BY id DESC");
+  }
+
+  setNoteText(id, text) {
+    this.db.run('UPDATE notes SET plain_text = ?, indexed = 1 WHERE id = ?', [text, id]);
     this.saveDatabase();
   }
 
@@ -441,10 +595,46 @@ class ResourceDatabase {
     ).length > 0;
   }
 
+  // Highlights
+  getHighlights(resourceId) {
+    return this.queryAll('SELECT * FROM highlights WHERE resource_id = ? ORDER BY id', [resourceId])
+      .map((h) => ({ ...h, rects: JSON.parse(h.rects || '[]') }));
+  }
+
+  searchHighlights(query) {
+    const like = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
+    return this.queryAll(`
+      SELECT h.uid, h.resource_id, h.unit, h.value, h.text, h.label, r.title as resource_title
+      FROM highlights h JOIN resources r ON r.id = h.resource_id
+      WHERE h.text LIKE ? ESCAPE '\\' ORDER BY h.id DESC LIMIT 20
+    `, [like]);
+  }
+
+  addHighlight({ resource_id, unit, value, rects, text, label, color }) {
+    const uid = randomUUID();
+    this.db.run(
+      'INSERT INTO highlights (uid, resource_id, unit, value, rects, text, label, color) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [uid, resource_id, unit, String(value), JSON.stringify(rects || []), text, label || '', color || 'yellow']
+    );
+    this.saveDatabase();
+    return this.getHighlights(resource_id).find((h) => h.uid === uid);
+  }
+
+  setHighlightColor(uid, color) {
+    this.db.run('UPDATE highlights SET color = ? WHERE uid = ?', [color, uid]);
+    this.saveDatabase();
+  }
+
+  deleteHighlight(uid) {
+    this.db.run('DELETE FROM highlights WHERE uid = ?', [uid]);
+    this.saveDatabase();
+  }
+
   // Tag operations
   addTagsToResource(resourceId, tagNames) {
     for (const tagName of tagNames) {
-      const cleanTag = tagName.trim().toLowerCase();
+      const cleanTag = tagName.replace(/,/g, ' ').trim().toLowerCase();
+      if (!cleanTag) continue;
       
       // Insert tag if it doesn't exist
       const insertTag = this.db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
@@ -572,44 +762,97 @@ class ResourceDatabase {
 
   // Export/Import
   exportData() {
-    const resources = this.getAllResources();
-    const tags = this.getAllTags();
-    const settingsStmt = this.db.prepare('SELECT * FROM settings');
-    const settings = [];
-    while (settingsStmt.step()) {
-      settings.push(settingsStmt.getAsObject());
-    }
-    settingsStmt.free();
-    
+    const all = (table) => this.queryAll(`SELECT * FROM ${table}`);
     return {
-      resources,
-      tags,
-      settings,
-      notes: this.queryAll('SELECT * FROM notes ORDER BY id'),
-      exportDate: new Date().toISOString()
+      version: 2,
+      exportDate: new Date().toISOString(),
+      resources: this.getAllResources(),
+      collections: all('collections'),
+      collection_resources: all('collection_resources'),
+      resource_history: all('resource_history'),
+      goals: all('goals'),
+      highlights: all('highlights'),
+      notes: all('notes'),
+      settings: all('settings'),
     };
   }
 
+  /**
+   * Add a backup to the library. Items that are already here are kept as they
+   * are, so restoring the same backup twice does not create duplicates.
+   * Returns how many resources and notes were added.
+   */
   importData(data) {
-    const { resources, notes } = data;
-    const newIds = new Map();
-    
-    // Import resources
-    if (resources) {
-      resources.forEach(resource => {
-        const tagArray = resource.tags ? resource.tags.split(',') : [];
-        const res = { ...resource, tags: tagArray };
-        delete res.id;
-        newIds.set(resource.id, this.createResource(res));
-      });
-    }
+    if (!data || !Array.isArray(data.resources)) throw new Error('This is not a ResourceHub backup');
+    return this.batch(() => {
+      const added = { resources: 0, notes: 0 };
+      const insert = (table, row) => {
+        const columns = this.queryAll(`PRAGMA table_info(${table})`).map((c) => c.name)
+          .filter((name) => name !== 'id' && row[name] !== undefined);
+        this.db.run(
+          `INSERT OR IGNORE INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+          columns.map((name) => row[name])
+        );
+        return this.queryAll('SELECT last_insert_rowid() as id')[0].id;
+      };
 
-    // Import notes, pointing them at the newly created resources
-    if (notes) {
-      notes.forEach(note => {
-        this.createNote({ ...note, resource_id: newIds.get(note.resource_id) });
-      });
-    }
+      const existing = new Map(this.getAllResources().map((r) => [`${r.title}\n${sourceKey(r.source_path)}`, r.id]));
+      const resourceIds = new Map();
+      const isNew = new Set();
+      for (const resource of data.resources) {
+        const key = `${resource.title}\n${sourceKey(resource.source_path)}`;
+        let id = existing.get(key);
+        if (!id) {
+          id = insert('resources', resource);
+          existing.set(key, id);
+          isNew.add(id);
+          added.resources++;
+          if (resource.tags) this.addTagsToResource(id, resource.tags.split(','));
+        }
+        resourceIds.set(resource.id, id);
+      }
+
+      for (const event of data.resource_history || []) {
+        const id = resourceIds.get(event.resource_id);
+        if (isNew.has(id)) insert('resource_history', { ...event, resource_id: id });
+      }
+
+      const collections = new Map(this.getAllCollections().map((c) => [c.name, c.id]));
+      const collectionIds = new Map();
+      for (const collection of data.collections || []) {
+        if (!collections.has(collection.name)) collections.set(collection.name, insert('collections', collection));
+        collectionIds.set(collection.id, collections.get(collection.name));
+      }
+      for (const link of data.collection_resources || []) {
+        const collection_id = collectionIds.get(link.collection_id);
+        const resource_id = resourceIds.get(link.resource_id);
+        if (collection_id && resource_id) insert('collection_resources', { ...link, collection_id, resource_id });
+      }
+
+      const goals = new Set(this.getAllGoals().map((g) => `${g.type}|${g.target}|${g.start_date}`));
+      for (const goal of data.goals || []) {
+        if (!goals.has(`${goal.type}|${goal.target}|${goal.start_date}`)) insert('goals', goal);
+      }
+
+      const noteKey = (n) => `${n.title}\n${n.file_name || ''}\n${n.content || ''}`;
+      const notes = new Set(this.queryAll('SELECT title, file_name, content FROM notes').map(noteKey));
+      const noteUids = new Set(this.queryAll('SELECT uid FROM notes').map((n) => n.uid));
+      for (const note of data.notes || []) {
+        if (notes.has(noteKey(note))) continue;
+        // An edited copy of a note that is still here cannot share its identity
+        const uid = note.uid && !noteUids.has(note.uid) ? note.uid : randomUUID();
+        noteUids.add(uid);
+        insert('notes', { ...note, uid, resource_id: resourceIds.get(note.resource_id) ?? null });
+        added.notes++;
+      }
+
+      const highlights = new Set(this.queryAll('SELECT uid FROM highlights').map((h) => h.uid));
+      for (const highlight of data.highlights || []) {
+        const resource_id = resourceIds.get(highlight.resource_id);
+        if (resource_id && highlight.uid && !highlights.has(highlight.uid)) insert('highlights', { ...highlight, resource_id });
+      }
+      return added;
+    });
   }
 
   // Get recommendations based on resource ID
@@ -726,7 +969,7 @@ class ResourceDatabase {
         LEFT JOIN tags t ON rt.tag_id = t.id
         WHERE cr.collection_id = ?
         GROUP BY r.id
-        ORDER BY cr.date_added DESC
+        ORDER BY cr.position IS NULL, cr.position, cr.date_added DESC
       `);
       resStmt.bind([id]);
       const resources = [];
@@ -783,18 +1026,17 @@ class ResourceDatabase {
   }
 
   deleteCollection(id) {
-    const stmt = this.db.prepare('DELETE FROM collections WHERE id = ?');
-    stmt.run([id]);
-    stmt.free();
-    this.saveDatabase();
+    this.batch(() => {
+      this.db.run('DELETE FROM collection_resources WHERE collection_id = ?', [id]);
+      this.db.run('DELETE FROM collections WHERE id = ?', [id]);
+    });
   }
 
-  addResourceToCollection(collectionId, resourceId) {
-    const stmt = this.db.prepare(
-      'INSERT OR IGNORE INTO collection_resources (collection_id, resource_id) VALUES (?, ?)'
+  addResourceToCollection(collectionId, resourceId, position = null) {
+    this.db.run(
+      'INSERT OR IGNORE INTO collection_resources (collection_id, resource_id, position) VALUES (?, ?, ?)',
+      [collectionId, resourceId, position]
     );
-    stmt.run([collectionId, resourceId]);
-    stmt.free();
     this.saveDatabase();
   }
 
@@ -837,7 +1079,7 @@ class ResourceDatabase {
     const stmt = this.db.prepare(`
       SELECT * FROM resource_history
       WHERE resource_id = ?
-      ORDER BY timestamp DESC
+      ORDER BY timestamp DESC, id DESC
     `);
     stmt.bind([resourceId]);
     const history = [];
@@ -924,41 +1166,34 @@ class ResourceDatabase {
     this.saveDatabase();
   }
 
+  /** A goal counts what happened between its start and the end of its period. */
   getGoalProgress(goalId) {
     const goal = this.getGoalById(goalId);
     if (!goal) return null;
-
-    const startDate = new Date(goal.start_date);
-    const now = new Date();
-
-    let count = 0;
-    if (goal.type === 'add_resources') {
-      const stmt = this.db.prepare(`
-        SELECT COUNT(*) as count FROM resources 
-        WHERE date_added >= ?
-      `);
-      stmt.bind([goal.start_date]);
-      if (stmt.step()) {
-        count = stmt.getAsObject().count;
-      }
-      stmt.free();
-    } else if (goal.type === 'complete_resources') {
-      const stmt = this.db.prepare(`
-        SELECT COUNT(*) as count FROM resources 
-        WHERE date_completed >= ?
-      `);
-      stmt.bind([goal.start_date]);
-      if (stmt.step()) {
-        count = stmt.getAsObject().count;
-      }
-      stmt.free();
-    }
-
+    const span = { week: '+7 days', month: '+1 month', quarter: '+3 months' }[goal.period] || '+7 days';
+    const column = goal.type === 'add_resources' ? 'date_added' : 'date_completed';
+    const row = this.queryAll(`
+      SELECT datetime(?1, ?2) as deadline,
+             datetime(?1, ?2) < datetime('now') as ended,
+             (SELECT COUNT(*) FROM resources WHERE ${column} >= ?1 AND ${column} < datetime(?1, ?2)) as current
+    `, [goal.start_date, span])[0];
     return {
       ...goal,
-      current: count,
-      progress: goal.target > 0 ? Math.min(Math.round((count / goal.target) * 100), 100) : 0,
+      ...row,
+      progress: goal.target > 0 ? Math.min(Math.round((row.current / goal.target) * 100), 100) : 0,
     };
+  }
+
+  /** Number of things done per local day: resource activity and notes. */
+  getActivity() {
+    return this.queryAll(`
+      SELECT day, COUNT(*) as count FROM (
+        SELECT date(timestamp, 'localtime') as day FROM resource_history
+        UNION ALL SELECT date(date_created, 'localtime') FROM notes
+        UNION ALL SELECT date(date_created, 'localtime') FROM highlights
+        UNION ALL SELECT date(date_modified, 'localtime') FROM notes WHERE date(date_modified) != date(date_created)
+      ) WHERE day IS NOT NULL GROUP BY day ORDER BY day
+    `);
   }
 
   // Thumbnail management methods
@@ -1003,4 +1238,21 @@ class ResourceDatabase {
   }
 }
 
+/** Same page or file, ignoring things like a trailing slash, "www." or tracking codes. */
+function sourceKey(source) {
+  const text = (source || '').trim();
+  if (!/^https?:/i.test(text)) return text.toLowerCase();
+  try {
+    const url = new URL(text);
+    const host = url.hostname.replace(/^(www|m)\./, '');
+    const id = host === 'youtu.be' ? url.pathname.slice(1) : host === 'youtube.com' && url.searchParams.get('v');
+    if (id) return `youtube:${id}`;
+    const query = [...url.searchParams].filter(([k]) => !/^(utm_\w+|fbclid|gclid|igsh|igshid)$/i.test(k)).map((p) => p.join('=')).sort().join('&');
+    return `${host}${url.pathname.replace(/\/+$/, '')}${query && `?${query}`}${url.hash}`;
+  } catch {
+    return text.toLowerCase();
+  }
+}
+
+ResourceDatabase.sourceKey = sourceKey;
 module.exports = ResourceDatabase;

@@ -1,295 +1,177 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Sun, Moon, Download, Upload, Trash2, Info } from 'lucide-react';
-import Button from '../components/Button';
-import GoalsManager from '../components/GoalsManager';
-import FileWatcherSettings from '../components/FileWatcherSettings';
+import React, { useEffect, useState } from 'react';
+import { Bookmark, Download, FolderOpen, ListVideo, Moon, Sun, Trash2, Upload } from 'lucide-react';
+import { Page } from '../components/Page';
+import { useApp } from '../context/AppContext';
+import { useToast } from '../context/ToastContext';
+import { plural } from '../utils/format';
 
-const SettingsView = ({ theme, toggleTheme }) => {
-  const navigate = useNavigate();
-  const [stats, setStats] = useState(null);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+const FILE_TYPES = ['.pdf', '.epub', '.mp4', '.mkv', '.avi', '.mov'];
 
-  // Handle Esc to go back to feed
+const Section = ({ title, hint, children }) => (
+  <section className="grid gap-x-10 gap-y-4 border-t border-gray-200 py-8 first:border-0 first:pt-0 dark:border-gray-700 md:grid-cols-[220px_1fr]">
+    <div><h2 className="section-title">{title}</h2>{hint && <p className="hint mt-1">{hint}</p>}</div>
+    <div className="min-w-0 space-y-4">{children}</div>
+  </section>
+);
+
+const Backups = () => {
+  const toast = useToast();
+  const { refresh, confirm } = useApp();
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => window.electronAPI.getBackupStatus().then(setStatus);
+  useEffect(() => { load(); }, []);
+
+  const run = (task, failure) => async () => {
+    setBusy(true);
+    try {
+      await task();
+    } catch (error) {
+      console.error(failure, error);
+      toast.error(`${failure}: ${error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 8000);
+    }
+    setBusy(false);
+  };
+
+  if (!status) return null;
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-secondary" disabled={busy} onClick={run(async () => {
+          const result = await window.electronAPI.exportData();
+          if (result.success) toast.success(`Backup saved to ${result.path}`, 7000);
+        }, 'The backup was not saved')}
+        >
+          <Download className="h-4 w-4" />Save a backup
+        </button>
+        <button className="btn-secondary" disabled={busy} onClick={run(async () => {
+          if (!(await confirm({ title: 'Restore a backup?', message: 'Everything in the backup is added to your library. What you already have is kept, and nothing is duplicated.', action: 'Choose backup', safe: true }))) return;
+          const result = await window.electronAPI.importData();
+          if (!result.success) return;
+          refresh();
+          toast.success(`Restored ${plural(result.resources, 'resource')} and ${plural(result.notes, 'note')}`, 7000);
+        }, 'The backup could not be restored')}
+        >
+          <Upload className="h-4 w-4" />Restore a backup
+        </button>
+      </div>
+      <div className="card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label htmlFor="s-backup" className="font-medium">Automatic backups</label>
+          <select id="s-backup" className="input !w-40" value={status.frequency} onChange={async (e) => { await window.electronAPI.setBackupFrequency(e.target.value); load(); }}>
+            <option value="daily">Every day</option><option value="weekly">Every week</option><option value="off">Off</option>
+          </select>
+        </div>
+        <p className="hint">
+          {status.last ? `Last backup ${new Date(status.last).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. ` : 'No automatic backup yet. '}
+          The newest {status.keep} are kept in this folder:
+        </p>
+        <p className="truncate text-sm" title={status.folder}>{status.folder}</p>
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-secondary" onClick={async () => setStatus(await window.electronAPI.chooseBackupFolder())}>Change folder</button>
+          <button className="btn-secondary" onClick={() => window.electronAPI.openBackupFolder()}><FolderOpen className="h-4 w-4" />Open folder</button>
+          <button className="btn-secondary" disabled={busy} onClick={run(async () => { await window.electronAPI.backupNow(); await load(); toast.success('Backup saved'); }, 'The backup was not saved')}>Back up now</button>
+        </div>
+      </div>
+    </>
+  );
+};
+
+const NewFiles = () => {
+  const [enabled, setEnabled] = useState(null);
+  const [types, setTypes] = useState([]);
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        navigate('/');
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [navigate]);
-
-  useEffect(() => {
-    loadStats();
-    loadAppVersion();
+    window.electronAPI.getSetting('file_watching_enabled').then((v) => setEnabled(v !== 'false'));
+    window.electronAPI.getSetting('auto_import_types').then((v) => setTypes(v ? JSON.parse(v) : FILE_TYPES));
   }, []);
+  if (enabled === null) return null;
+  return (
+    <>
+      <label className="flex cursor-pointer items-center gap-3 font-medium">
+        <input
+          type="checkbox"
+          className="h-5 w-5 accent-primary-600"
+          checked={enabled}
+          onChange={async () => {
+            const next = !enabled;
+            setEnabled(next);
+            await window.electronAPI.setSetting('file_watching_enabled', String(next));
+            if (next) window.electronAPI.startFileWatcher(); else window.electronAPI.stopFileWatcher();
+          }}
+        />
+        Offer to add new downloads
+      </label>
+      {enabled && (
+        <div className="flex flex-wrap gap-2">
+          {FILE_TYPES.map((type) => (
+            <button
+              key={type}
+              aria-pressed={types.includes(type)}
+              className={`chip border border-gray-300 dark:border-gray-600 ${types.includes(type) ? 'chip-active' : ''}`}
+              onClick={() => {
+                const next = types.includes(type) ? types.filter((t) => t !== type) : [...types, type];
+                setTypes(next);
+                window.electronAPI.setAutoImportTypes(next);
+              }}
+            >
+              {type.slice(1).toUpperCase()}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+};
 
-  const loadStats = async () => {
+const SettingsView = () => {
+  const { theme, toggleTheme, openImport, confirm, refresh } = useApp();
+  const toast = useToast();
+  const [version, setVersion] = useState('');
+  const [phrase, setPhrase] = useState('');
+  useEffect(() => { window.electronAPI.getAppVersion().then(setVersion); }, []);
+
+  const clearAll = async () => {
+    if (!(await confirm({ title: 'Delete everything?', message: 'All resources, notes, collections and goals will be deleted. A backup is saved first.', action: 'Delete everything' }))) return;
     try {
-      const data = await window.electronAPI.getStatistics();
-      setStats(data);
+      const file = await window.electronAPI.clearAllData();
+      setPhrase('');
+      refresh();
+      toast.success(`Everything was deleted. A backup was saved to ${file}`, 15000);
     } catch (error) {
-      console.error('Error loading stats:', error);
-    }
-  };
-
-  const loadAppVersion = async () => {
-    try {
-      const version = await window.electronAPI.getAppVersion();
-      setAppVersion(version);
-    } catch (error) {
-      console.error('Error loading app version:', error);
-    }
-  };
-
-  const handleExport = async () => {
-    try {
-      const result = await window.electronAPI.exportData();
-      if (result.success) {
-        alert(`Data exported successfully to:\n${result.path}`);
-      } else {
-        alert('Export cancelled');
-      }
-    } catch (error) {
-      console.error('Error exporting data:', error);
-      alert('Failed to export data');
-    }
-  };
-
-  const handleImport = async () => {
-    if (confirm('Importing data will add to your existing resources. Continue?')) {
-      try {
-        const result = await window.electronAPI.importData();
-        if (result.success) {
-          alert('Data imported successfully!');
-          loadStats();
-        } else {
-          alert('Import cancelled');
-        }
-      } catch (error) {
-        console.error('Error importing data:', error);
-        alert('Failed to import data');
-      }
-    }
-  };
-
-  const handleClearData = async () => {
-    const confirmed = confirm(
-      '⚠️ WARNING: This will delete ALL your resources permanently!\n\nThis action cannot be undone. Are you absolutely sure?'
-    );
-    
-    if (confirmed) {
-      const doubleConfirm = confirm('Are you REALLY sure? Type YES in the next prompt to confirm.');
-      if (doubleConfirm) {
-        // In a real implementation, you'd add a clearAllData IPC handler
-        alert('Clear data feature not yet implemented');
-      }
+      console.error('Clearing failed:', error);
+      toast.error('Nothing was deleted, because the backup could not be saved');
     }
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-        <div className="max-w-4xl mx-auto px-6 py-4">
-          <button
-            onClick={() => navigate('/')}
-            className="flex items-center gap-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
-          >
-            <ArrowLeft className="w-5 h-5" />
-            Back to Feed
-          </button>
+    <Page title="Settings" width="max-w-4xl">
+      <Section title="Appearance">
+        <div className="flex gap-2">
+          {[['light', 'Light', Sun], ['dark', 'Dark', Moon]].map(([id, label, Icon]) => (
+            <button key={id} aria-pressed={theme === id} onClick={() => theme !== id && toggleTheme()} className={`chip border border-gray-300 !px-4 !py-2 dark:border-gray-600 ${theme === id ? 'chip-active' : ''}`}><Icon className="h-4 w-4" />{label}</button>
+          ))}
         </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="max-w-4xl mx-auto px-6 py-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100 mb-8">
-          ⚙️ Settings
-        </h1>
-
-        {/* Appearance Section */}
-        <div className="card p-6 mb-6">
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-4">
-            Appearance
-          </h2>
-          
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
-                Theme
-              </label>
-              <div className="flex gap-3">
-                <button
-                  onClick={() => {
-                    if (theme !== 'light') toggleTheme();
-                  }}
-                  className={`
-                    flex items-center gap-3 px-6 py-3 rounded-lg border-2 transition-all flex-1
-                    ${theme === 'light' 
-                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900' 
-                      : 'border-gray-300 dark:border-gray-600 hover:border-primary-300'
-                    }
-                  `}
-                >
-                  <Sun className="w-5 h-5" />
-                  <div className="text-left">
-                    <div className="font-medium text-gray-900 dark:text-gray-100">Light</div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400">Bright and clear</div>
-                  </div>
-                </button>
-                
-                <button
-                  onClick={() => {
-                    if (theme !== 'dark') toggleTheme();
-                  }}
-                  className={`
-                    flex items-center gap-3 px-6 py-3 rounded-lg border-2 transition-all flex-1
-                    ${theme === 'dark' 
-                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900' 
-                      : 'border-gray-300 dark:border-gray-600 hover:border-primary-300'
-                    }
-                  `}
-                >
-                  <Moon className="w-5 h-5" />
-                  <div className="text-left">
-                    <div className="font-medium text-gray-900 dark:text-gray-100">Dark</div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400">Easy on the eyes</div>
-                  </div>
-                </button>
-              </div>
-            </div>
+      </Section>
+      <Section title="Import" hint="Bring in what you have saved elsewhere.">
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-secondary" onClick={() => openImport('playlist')}><ListVideo className="h-4 w-4" />YouTube playlist</button>
+          <button className="btn-secondary" onClick={() => openImport('bookmarks')}><Bookmark className="h-4 w-4" />Browser bookmarks</button>
+        </div>
+        <p className="hint">Notes from Notion, Word and other apps are imported from the Notes page.</p>
+      </Section>
+      <Section title="Backups" hint="Includes resources, notes and their files, collections, goals and pictures."><Backups /></Section>
+      <Section title="New files" hint="When a file appears in your Downloads folder, ResourceHub can offer to add it."><NewFiles /></Section>
+      <Section title="Delete everything" hint="Empties the whole library.">
+        <div>
+          <label className="label" htmlFor="s-clear">Type DELETE to continue</label>
+          <div className="flex gap-2">
+            <input id="s-clear" className="input !w-48" value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="off" />
+            <button className="btn-danger" disabled={phrase !== 'DELETE'} onClick={clearAll}><Trash2 className="h-4 w-4" />Delete everything</button>
           </div>
         </div>
-
-        {/* Goals Section */}
-        <div className="mb-6">
-          <GoalsManager />
-        </div>
-
-        {/* File Watcher Section */}
-        <div className="mb-6">
-          <FileWatcherSettings />
-        </div>
-
-        {/* Data Management Section */}
-        <div className="card p-6 mb-6">
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-4">
-            🗃️ Data Management
-          </h2>
-          
-          {stats && (
-            <div className="mb-6 p-4 bg-gray-50 dark:bg-gray-700 rounded-lg">
-              <div className="grid grid-cols-3 gap-4 text-center">
-                <div>
-                  <div className="text-2xl font-bold text-primary-500">{stats.total}</div>
-                  <div className="text-sm text-gray-600 dark:text-gray-400">Total Resources</div>
-                </div>
-                <div>
-                  <div className="text-2xl font-bold text-blue-500">{stats.inProgress}</div>
-                  <div className="text-sm text-gray-600 dark:text-gray-400">In Progress</div>
-                </div>
-                <div>
-                  <div className="text-2xl font-bold text-green-500">{stats.completed}</div>
-                  <div className="text-sm text-gray-600 dark:text-gray-400">Completed</div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-3">
-            <div className="flex gap-3">
-              <Button 
-                variant="secondary" 
-                onClick={handleExport}
-                className="flex-1 flex items-center justify-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                Export All Data
-              </Button>
-              <Button 
-                variant="secondary" 
-                onClick={handleImport}
-                className="flex-1 flex items-center justify-center gap-2"
-              >
-                <Upload className="w-4 h-4" />
-                Import Data
-              </Button>
-            </div>
-            
-            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-              <Button 
-                variant="danger" 
-                onClick={handleClearData}
-                className="w-full flex items-center justify-center gap-2"
-              >
-                <Trash2 className="w-4 h-4" />
-                Clear All Data
-              </Button>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 text-center">
-                ⚠️ This action cannot be undone!
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Statistics by Category */}
-        {stats && stats.byCategory && stats.byCategory.length > 0 && (
-          <div className="card p-6 mb-6">
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-4">
-              📊 Resources by Category
-            </h2>
-            <div className="space-y-3">
-              {stats.byCategory.map((cat) => (
-                <div key={cat.category}>
-                  <div className="flex items-center justify-between text-sm mb-1">
-                    <span className="capitalize text-gray-700 dark:text-gray-300">
-                      {cat.category}
-                    </span>
-                    <span className="font-medium text-gray-900 dark:text-gray-100">
-                      {cat.count}
-                    </span>
-                  </div>
-                  <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                    <div 
-                      className="bg-primary-500 h-2 rounded-full transition-all"
-                      style={{ width: `${(cat.count / stats.total) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* About Section */}
-        <div className="card p-6">
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-4">
-            ℹ️ About
-          </h2>
-          
-          <div className="space-y-3">
-            <div>
-              <div className="text-2xl font-bold text-primary-500 mb-1">ResourceHub</div>
-              <div className="text-sm text-gray-600 dark:text-gray-400">Version {appVersion}</div>
-            </div>
-            
-            <p className="text-gray-700 dark:text-gray-300">
-              Your personal resource aggregator for managing learning materials, movies, books, and more.
-            </p>
-            
-            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-              <div className="text-sm text-gray-600 dark:text-gray-400">
-                Built with ❤️ using Electron + React + TailwindCSS
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-    </div>
+      </Section>
+      <p className="hint border-t border-gray-200 pt-6 dark:border-gray-700">ResourceHub {version}. Everything is stored on this computer.</p>
+    </Page>
   );
 };
 

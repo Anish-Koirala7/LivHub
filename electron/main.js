@@ -1,12 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const ResourceDatabase = require('./database');
-const MetadataFetcher = require('./metadataFetcher');
+const { findMetadata } = require('./metadataFetcher');
 const FileWatcher = require('./fileWatcher');
 const ExtensionServer = require('./extensionServer');
 const ThumbnailManager = require('./thumbnailManager');
 const NotesManager = require('./notesManager');
+const BackupManager = require('./backup');
+const importers = require('./importers');
+const ocr = require('./ocr');
 const viewer = require('./viewer');
 
 viewer.registerScheme();
@@ -17,6 +20,14 @@ let fileWatcher;
 let extensionServer;
 let thumbnailManager;
 let notesManager;
+let backupManager;
+
+const isDevelopment = process.env.NODE_ENV === 'development';
+
+/** Tell the open page that something changed outside of it. */
+function notifyPage(channel, data) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data);
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -28,19 +39,13 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      enableRemoteModule: false,
       webSecurity: true,
-      // Enable file path access for drag-and-drop
-      enableWebSQL: false,
-      // In-app viewer: <webview> for websites, plugins for the PDF viewer
-      webviewTag: true,
-      plugins: true,
+      webviewTag: true, // the in-app browser
     },
     backgroundColor: '#F9FAFB',
     icon: path.join(__dirname, '../public/icon.png'),
     show: false, // Don't show until ready
-    frame: true, // Ensure native frame is visible
-    titleBarStyle: 'default', // Use default title bar
+    autoHideMenuBar: true, // Alt shows the menu
   });
 
   // Show window when ready to prevent flickering
@@ -52,9 +57,8 @@ function createWindow() {
   viewer.guardMainWindow(mainWindow);
 
   // Load the app
-  if (process.env.NODE_ENV === 'development') {
-    mainWindow.loadURL('http://localhost:5173');
-    mainWindow.webContents.openDevTools();
+  if (isDevelopment) {
+    mainWindow.loadURL('http://localhost:5173'); // Ctrl+Shift+I opens the developer tools
   } else {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   }
@@ -74,31 +78,17 @@ app.whenReady().then(async () => {
   
   // Clean up orphaned thumbnails on startup
   setTimeout(async () => {
+    if (!db.db) return; // already closing
     const deletedCount = await thumbnailManager.cleanupOrphans(() => db.getAllResourceIds());
     if (deletedCount > 0) {
       console.log(`Cleaned up ${deletedCount} orphaned thumbnails`);
     }
   }, 2000);
   
-  // Register custom protocol for thumbnails
-  protocol.registerFileProtocol('thumbnail', (request, callback) => {
-    const url = request.url.replace('thumbnail://', '');
-    const thumbnailPath = path.join(app.getPath('userData'), url);
-    
-    // Security check: ensure the path is within the thumbnails directory
-    const thumbnailDir = path.join(app.getPath('userData'), 'thumbnails');
-    if (!thumbnailPath.startsWith(thumbnailDir)) {
-      console.error('Invalid thumbnail path:', thumbnailPath);
-      callback({ error: -10 }); // ACCESS_DENIED
-      return;
-    }
-    
-    callback({ path: thumbnailPath });
-  });
-  
   // Notes vault and in-app viewer
   notesManager = new NotesManager(db, path.dirname(db.dbPath));
-  viewer.setupFileProtocol(db, notesManager);
+  backupManager = new BackupManager(db, path.dirname(db.dbPath));
+  viewer.setupFileProtocol(db, notesManager, thumbnailManager.thumbnailDir);
   viewer.setupEmbeddedBrowser();
 
   // Set up IPC handlers
@@ -121,11 +111,19 @@ app.whenReady().then(async () => {
   
   // Start extension server for browser extension
   try {
-    extensionServer = new ExtensionServer(db, 3001);
+    extensionServer = new ExtensionServer(db, 3001, {
+      onSaved: () => notifyPage('library-changed'),
+      getWindow: () => mainWindow,
+    });
     extensionServer.start();
   } catch (error) {
     console.error('Error starting extension server:', error);
   }
+
+  // Automatic backups: shortly after start, then hourly in case the app stays open
+  const backup = () => backupManager.runAutomatic().catch((error) => console.error('Automatic backup failed:', error));
+  setTimeout(backup, 15000);
+  setInterval(backup, 3600000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -135,18 +133,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    if (db) db.close();
-    if (extensionServer) extensionServer.stop();
-    if (fileWatcher) fileWatcher.stopWatching();
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => {
-  if (db) db.close();
-  if (extensionServer) extensionServer.stop();
-  if (fileWatcher) fileWatcher.stopWatching();
+app.on('will-quit', () => {
+  fileWatcher?.stopWatching();
+  extensionServer?.stop();
+  ocr.stop().catch(() => {});
+  db?.close();
 });
 
 function setupIPCHandlers() {
@@ -301,44 +295,66 @@ function setupIPCHandlers() {
     return db.setSetting(key, value);
   });
 
-  // Export/Import
+  // Backups
   ipcMain.handle('db:exportData', async () => {
-    const data = db.exportData();
     const { filePath } = await dialog.showSaveDialog(mainWindow, {
-      title: 'Export Data',
-      defaultPath: `resourcehub-backup-${Date.now()}.json`,
-      filters: [{ name: 'JSON Files', extensions: ['json'] }]
+      title: 'Save backup',
+      defaultPath: BackupManager.fileName('resourcehub-backup'),
+      filters: [{ name: 'ResourceHub backup', extensions: ['zip'] }],
     });
-
-    if (filePath) {
-      const fs = require('fs');
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
-      notesManager.backupFiles(filePath);
-      return { success: true, path: filePath };
-    }
-    return { success: false };
+    if (!filePath) return { success: false };
+    await backupManager.create(filePath);
+    return { success: true, path: filePath };
   });
 
   ipcMain.handle('db:importData', async () => {
     const { filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Import Data',
-      filters: [{ name: 'JSON Files', extensions: ['json'] }],
-      properties: ['openFile']
+      title: 'Restore backup',
+      defaultPath: backupManager.folder,
+      filters: [{ name: 'ResourceHub backup', extensions: ['zip', 'json'] }],
+      properties: ['openFile'],
     });
+    if (!filePaths || !filePaths.length) return { success: false };
+    return { success: true, ...(await backupManager.restore(filePaths[0])) };
+  });
 
-    if (filePaths && filePaths.length > 0) {
-      const fs = require('fs');
-      const data = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
-      notesManager.restoreFiles(filePaths[0]);
-      db.importData(data);
-      return { success: true };
-    }
-    return { success: false };
+  ipcMain.handle('backup:status', () => backupManager.status());
+  ipcMain.handle('backup:now', () => backupManager.backupNow());
+  ipcMain.handle('backup:setFrequency', (event, frequency) => db.setSetting('backup_frequency', frequency));
+  ipcMain.handle('backup:chooseFolder', async () => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a folder for automatic backups',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (filePaths.length) db.setSetting('backup_folder', filePaths[0]);
+    return backupManager.status();
+  });
+  ipcMain.handle('backup:openFolder', () => {
+    fs.mkdirSync(backupManager.folder, { recursive: true });
+    return shell.openPath(backupManager.folder);
+  });
+
+  // A backup is made first, so clearing can be undone by restoring it
+  ipcMain.handle('db:clearAll', async () => {
+    const folder = path.join(path.dirname(db.dbPath), 'backups');
+    fs.mkdirSync(folder, { recursive: true });
+    const file = await backupManager.create(path.join(folder, BackupManager.fileName('before-clearing')));
+    db.clearAll();
+    notesManager.removeAllFiles();
+    await thumbnailManager.cleanupOrphans(() => []);
+    return file;
   });
 
   // Notes
   ipcMain.handle('notes:list', (event, filters) => db.getNotes(filters));
   ipcMain.handle('notes:get', (event, id) => db.getNoteById(id));
+  ipcMain.handle('notes:getByUid', (event, uid) => db.getNoteByUid(uid));
+  ipcMain.handle('notes:backlinks', (event, id) => db.getBacklinks(id));
+  ipcMain.handle('highlights:list', (event, resourceId) => db.getHighlights(resourceId));
+  ipcMain.handle('highlights:search', (event, query) => db.searchHighlights(query));
+  ipcMain.handle('highlights:add', (event, highlight) => db.addHighlight(highlight));
+  ipcMain.handle('highlights:setColor', (event, uid, color) => db.setHighlightColor(uid, color));
+  ipcMain.handle('highlights:delete', (event, uid) => db.deleteHighlight(uid));
   ipcMain.handle('notes:create', (event, note) => db.createNote(note));
   ipcMain.handle('notes:update', (event, id, updates) => db.updateNote(id, updates));
   ipcMain.handle('notes:delete', (event, id) => notesManager.deleteNote(id));
@@ -358,7 +374,7 @@ function setupIPCHandlers() {
       title: 'Import Notes',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Notes', extensions: ['md', 'markdown', 'txt', 'html', 'htm', 'pdf', ...imageExtensions] },
+        { name: 'Notes', extensions: ['zip', ...NotesManager.DOCUMENT_EXTS.map((ext) => ext.slice(1)), ...imageExtensions] },
       ],
     });
     return notesManager.importFiles(filePaths, resourceId);
@@ -397,10 +413,41 @@ function setupIPCHandlers() {
     return { success: true, ...(await notesManager.exportAll(db.getNotes({ resourceId }), filePaths[0])) };
   });
 
+  // Text inside PDFs and photos, so the vault can search it
+  ipcMain.handle('notes:unindexed', () => db.getUnindexedNotes());
+  ipcMain.handle('notes:setText', (event, id, text) => db.setNoteText(id, text));
+  ipcMain.handle('notes:readImage', (event, id) => ocr.recognize(notesManager.filePath(db.getNoteById(id).file_name)));
+  ipcMain.handle('ocr:recognize', (event, data) => ocr.recognize(Buffer.from(data)));
+
+  // Where the user left off
+  ipcMain.handle('resource:setResume', (event, id, resume) => db.setResume(id, resume));
+  ipcMain.handle('resource:findBySource', (event, source) => db.findBySource(source));
+  ipcMain.handle('db:getActivity', () => db.getActivity());
+
+  // Bulk imports
+  ipcMain.handle('bookmarks:read', async () => {
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose the bookmarks file exported from your browser',
+      properties: ['openFile'],
+      filters: [{ name: 'Bookmarks', extensions: ['html', 'htm'] }],
+    });
+    return filePaths.length ? importers.parseBookmarks(fs.readFileSync(filePaths[0], 'utf8')) : null;
+  });
+  ipcMain.handle('bookmarks:import', (event, bookmarks) => importers.importBookmarks(db, bookmarks));
+  ipcMain.handle('playlist:import', async (event, url) => {
+    try {
+      return { success: true, ...importers.importPlaylist(db, await importers.fetchPlaylist(url)) };
+    } catch (error) {
+      console.error('Playlist import failed:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   // File operations
   ipcMain.handle('resource:openSource', (event, source) => viewer.openSource(source));
 
   ipcMain.handle('shell:openExternal', async (event, url) => {
+    if (!viewer.isWebUrl(url)) return false;
     await shell.openExternal(url);
     return true;
   });
@@ -410,8 +457,8 @@ function setupIPCHandlers() {
       properties: ['openFile'],
       filters: [
         { name: 'All Files', extensions: ['*'] },
-        { name: 'Videos', extensions: ['mp4', 'avi', 'mkv', 'mov'] },
-        { name: 'Documents', extensions: ['pdf', 'doc', 'docx', 'txt'] },
+        { name: 'Videos', extensions: ['mp4', 'avi', 'mkv', 'mov', 'webm'] },
+        { name: 'Documents', extensions: ['pdf', 'epub', 'doc', 'docx', 'txt', 'md'] },
       ]
     });
     return filePaths && filePaths.length > 0 ? filePaths[0] : null;
@@ -424,7 +471,7 @@ function setupIPCHandlers() {
 
   // Metadata fetching
   ipcMain.handle('metadata:fetch', async (event, url) => {
-    return await MetadataFetcher.fetchMetadata(url);
+    return findMetadata(url);
   });
 
   // Thumbnail operations

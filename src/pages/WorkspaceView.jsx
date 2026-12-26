@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Columns, ExternalLink, Info, Monitor, StickyNote } from 'lucide-react';
 import NotesPanel from '../components/NotesPanel';
-import ResourceViewer from '../components/ResourceViewer';
+import ResourceViewer from '../viewers/ResourceViewer';
 import { useToast } from '../context/ToastContext';
 
 const LAYOUTS = [
@@ -19,6 +19,10 @@ const WorkspaceView = () => {
   const navigate = useNavigate();
   const toast = useToast();
   const container = useRef(null);
+  const viewer = useRef(null);
+  const notes = useRef(null);
+  const shown = useRef(null);
+  const location = useLocation();
   const [resource, setResource] = useState(null);
   const [progress, setProgress] = useState(0);
   const [layout, setLayout] = useState('both');
@@ -26,12 +30,15 @@ const WorkspaceView = () => {
   const [resizing, setResizing] = useState(false);
 
   useEffect(() => {
+    let stale = false;
     window.electronAPI.getResourceById(resourceId).then((data) => {
-      if (!data) return navigate('/');
+      if (stale) return;
+      if (!data) { navigate('/', { replace: true }); return; }
       setResource(data);
       setProgress(data.progress || 0);
-      if (!data.source_path) setLayout('notes');
+      setLayout(data.source_path ? 'both' : 'notes');
     });
+    return () => { stale = true; };
   }, [resourceId]);
 
   useEffect(() => {
@@ -61,7 +68,33 @@ const WorkspaceView = () => {
     setViewerWidth(Math.min(80, Math.max(25, ((e.clientX - box.left) / box.width) * 100)));
   };
 
+  const hasSource = Boolean(resource?.source_path);
+  const moments = useMemo(() => (hasSource ? {
+    capture: async () => viewer.current?.capture(),
+    jump: (moment) => {
+      setLayout((current) => (current === 'notes' ? 'both' : current));
+      viewer.current?.jump(moment);
+    },
+  } : undefined), [hasSource]);
+
+  // Arriving from a link inside a note or a search result: start at that place
+  const moment = location.state?.moment;
+  useEffect(() => {
+    if (resource?.id !== resourceId) return;
+    // The resource may be open already; then its viewer has to move
+    if (shown.current?.id === resourceId && shown.current.key !== location.key && moment) moments?.jump(moment);
+    shown.current = { id: resourceId, key: location.key };
+  }, [resource?.id, resourceId, location.key]);
+
   if (!resource) return null;
+
+  const addQuotes = (highlights) => {
+    setLayout((current) => (current === 'resource' ? 'both' : current));
+    notes.current?.addQuotes(highlights);
+  };
+  const viewerStart = moment && (moment.url
+    ? { unit: 'web', url: moment.url, value: Number(moment.value) }
+    : { ...moment, value: moment.unit === 'cfi' ? moment.value : Number(moment.value) });
 
   return (
     <div className="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
@@ -125,7 +158,7 @@ const WorkspaceView = () => {
             pointerEvents: resizing ? 'none' : undefined,
           }}
         >
-          <ResourceViewer key={resource.id} resource={resource} onOpenExternal={openExternally} />
+          <ResourceViewer key={resource.id} resource={resource} api={viewer} start={viewerStart} onOpenExternal={openExternally} onQuote={addQuotes} />
         </div>
         {layout === 'both' && (
           <div
@@ -143,7 +176,7 @@ const WorkspaceView = () => {
           className={`flex-1 min-w-0 ${layout === 'resource' ? 'hidden' : 'flex'}`}
           style={{ pointerEvents: resizing ? 'none' : undefined }}
         >
-          <NotesPanel key={resourceId} resourceId={resourceId} initialNoteId={Number(searchParams.get('note')) || null} />
+          <NotesPanel key={resourceId} resourceId={resourceId} initialNoteId={Number(searchParams.get('note')) || null} openKey={location.key} moments={moments} api={notes} />
         </div>
       </div>
     </div>

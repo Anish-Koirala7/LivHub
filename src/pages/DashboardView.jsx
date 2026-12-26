@@ -1,426 +1,156 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import {
-  LineChart,
-  Line,
-  PieChart,
-  Pie,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  Cell,
-} from 'recharts';
-import { ArrowLeft, TrendingUp, BookOpen, CheckCircle, Clock, Calendar } from 'lucide-react';
-import Button from '../components/Button';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { LineChart as ChartIcon } from 'lucide-react';
+import GoalsManager from '../components/GoalsManager';
+import { EmptyState, Page } from '../components/Page';
+import { useApp } from '../context/AppContext';
+import { CATEGORIES } from '../utils/categories';
+import { parseDate, plural } from '../utils/format';
+
+// Checked for colour-blind readers on both the light and dark card
+const ADDED = '#c2742c';
+const COMPLETED = '#1f977f';
+const WEEKS = 12;
+
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDays = (date, n) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + n);
+const startOfWeek = (date) => addDays(date, -((date.getDay() + 6) % 7));
+const short = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** Days in a row with something done. Today still counts as open. */
+const streakOf = (counts) => {
+  let day = new Date();
+  if (!counts.has(dayKey(day))) day = addDays(day, -1);
+  let streak = 0;
+  while (counts.has(dayKey(day))) { streak++; day = addDays(day, -1); }
+  return streak;
+};
+
+const Heatmap = ({ counts }) => {
+  const weeks = 26;
+  const first = addDays(startOfWeek(new Date()), -7 * (weeks - 1));
+  const today = new Date();
+  const level = (n) => (n === 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 10 ? 3 : 4);
+  const shades = ['bg-gray-200 dark:bg-gray-700', 'bg-primary-200 dark:bg-primary-800', 'bg-primary-400 dark:bg-primary-600', 'bg-primary-600 dark:bg-primary-400', 'bg-primary-800 dark:bg-primary-200'];
+  return (
+    <div>
+      <div className="grid grid-flow-col grid-rows-7 gap-1" role="img" aria-label={`Activity over the last ${weeks} weeks`}>
+        {Array.from({ length: weeks * 7 }, (_, i) => {
+          const day = addDays(first, i);
+          if (day > today) return <span key={i} />;
+          const count = counts.get(dayKey(day)) || 0;
+          return <span key={i} title={`${short(day)}: ${count ? plural(count, 'activity').replace('activitys', 'activities') : 'nothing'}`} className={`h-3.5 rounded-[3px] ${shades[level(count)]}`} />;
+        })}
+      </div>
+      <div className="mt-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+        <span>{short(first)}</span>
+        <span className="flex items-center gap-1">Less {shades.map((s) => <span key={s} className={`h-3 w-3 rounded-[3px] ${s}`} />)} More</span>
+        <span>Today</span>
+      </div>
+    </div>
+  );
+};
+
+const WeekTooltip = ({ active, payload, label }) => (active && payload?.length ? (
+  <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm shadow-lift dark:border-gray-600 dark:bg-gray-800">
+    <div className="mb-1 font-medium">Week of {label}</div>
+    {payload.map((p) => (
+      <div key={p.dataKey} className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: p.fill }} />{p.name}<span className="ml-auto pl-4 tabular-nums">{p.value}</span></div>
+    ))}
+  </div>
+) : null);
 
 const DashboardView = () => {
-  const navigate = useNavigate();
-  const [resources, setResources] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [dateRange, setDateRange] = useState('30'); // days
-  const [stats, setStats] = useState({
-    total: 0,
-    inProgress: 0,
-    completed: 0,
-    wantToStart: 0,
-  });
-
-  const COLORS = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6'];
-
-  // Handle Esc to go back to feed
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        navigate('/');
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [navigate]);
+  const { version } = useApp();
+  const [data, setData] = useState(null);
 
   useEffect(() => {
-    loadData();
-  }, [dateRange]);
+    Promise.all([window.electronAPI.getAllResources(), window.electronAPI.getActivity(), window.electronAPI.getNotes({})])
+      .then(([resources, activity, notes]) => setData({ resources, counts: new Map(activity.map((a) => [a.day, a.count])), notes: notes.length }))
+      .catch((error) => console.error('Error loading progress:', error));
+  }, [version]);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const data = await window.electronAPI.getAllResources();
-      setResources(data || []);
-      calculateStats(data || []);
-    } catch (error) {
-      console.error('Error loading data:', error);
-    }
-    setLoading(false);
-  };
-
-  const calculateStats = (data) => {
-    const stats = {
-      total: data.length,
-      wantToStart: data.filter((r) => r.status === 'want_to_start').length,
-      inProgress: data.filter((r) => r.status === 'in_progress').length,
-      completed: data.filter((r) => r.status === 'completed').length,
+  const weekly = useMemo(() => {
+    if (!data) return [];
+    const first = addDays(startOfWeek(new Date()), -7 * (WEEKS - 1));
+    const weeks = Array.from({ length: WEEKS }, (_, i) => ({ week: short(addDays(first, i * 7)), added: 0, completed: 0 }));
+    const put = (value, key) => {
+      const date = parseDate(value);
+      if (!date || date < first) return;
+      const index = Math.round((startOfWeek(date) - first) / (7 * 86400000));
+      if (weeks[index]) weeks[index][key]++;
     };
-    setStats(stats);
-  };
+    data.resources.forEach((r) => { put(r.date_added, 'added'); put(r.date_completed, 'completed'); });
+    return weeks;
+  }, [data]);
 
-  // Prepare data for charts
-  const getResourcesOverTime = () => {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - parseInt(dateRange));
-
-    const filtered = resources.filter((r) => {
-      const date = new Date(r.date_added);
-      return date >= cutoffDate;
-    });
-
-    // Group by date
-    const grouped = {};
-    filtered.forEach((r) => {
-      const date = new Date(r.date_added).toLocaleDateString();
-      if (!grouped[date]) {
-        grouped[date] = { date, added: 0, completed: 0 };
-      }
-      grouped[date].added++;
-    });
-
-    // Add completed resources
-    resources.forEach((r) => {
-      if (r.date_completed) {
-        const date = new Date(r.date_completed);
-        if (date >= cutoffDate) {
-          const dateStr = date.toLocaleDateString();
-          if (!grouped[dateStr]) {
-            grouped[dateStr] = { date: dateStr, added: 0, completed: 0 };
-          }
-          grouped[dateStr].completed++;
-        }
-      }
-    });
-
-    return Object.values(grouped).sort((a, b) => new Date(a.date) - new Date(b.date));
-  };
-
-  const getCategoryDistribution = () => {
-    const categories = {};
-    resources.forEach((r) => {
-      const cat = r.category || 'Uncategorized';
-      categories[cat] = (categories[cat] || 0) + 1;
-    });
-
-    return Object.entries(categories).map(([name, value]) => ({ name, value }));
-  };
-
-  const getProgressByCategory = () => {
-    const categories = {};
-    resources.forEach((r) => {
-      const cat = r.category || 'Uncategorized';
-      if (!categories[cat]) {
-        categories[cat] = { category: cat, total: 0, completed: 0 };
-      }
-      categories[cat].total++;
-      if (r.status === 'completed') {
-        categories[cat].completed++;
-      }
-    });
-
-    return Object.values(categories).map((c) => ({
-      ...c,
-      percentage: c.total > 0 ? Math.round((c.completed / c.total) * 100) : 0,
-    }));
-  };
-
-  const getActivityHeatmap = () => {
-    const heatmap = {};
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - 90);
-
-    resources.forEach((r) => {
-      const date = new Date(r.date_added);
-      if (date >= cutoffDate) {
-        const dateStr = date.toISOString().split('T')[0];
-        heatmap[dateStr] = (heatmap[dateStr] || 0) + 1;
-      }
-    });
-
-    return Object.entries(heatmap).map(([date, count]) => ({ date, count }));
-  };
-
-  const calculateStreak = () => {
-    if (resources.length === 0) return 0;
-
-    const dates = [...new Set(resources.map((r) => new Date(r.date_added).toDateString()))].sort(
-      (a, b) => new Date(b) - new Date(a)
-    );
-
-    let streak = 0;
-    let currentDate = new Date();
-    currentDate.setHours(0, 0, 0, 0);
-
-    for (const dateStr of dates) {
-      const date = new Date(dateStr);
-      const diff = Math.floor((currentDate - date) / (1000 * 60 * 60 * 24));
-
-      if (diff === streak || (streak === 0 && diff === 0)) {
-        streak++;
-        currentDate = date;
-      } else {
-        break;
-      }
-    }
-
-    return streak;
-  };
-
-  const timelineData = getResourcesOverTime();
-  const categoryData = getCategoryDistribution();
-  const progressData = getProgressByCategory();
-  const streak = calculateStreak();
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-500 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading dashboard...</p>
-        </div>
-      </div>
-    );
+  if (!data) return null;
+  const { resources, counts } = data;
+  if (!resources.length) {
+    return <Page title="Progress"><EmptyState icon={ChartIcon} title="Nothing to show yet">Add resources and start learning. Your activity will appear here.</EmptyState></Page>;
   }
 
+  const streak = streakOf(counts);
+  const count = (status) => resources.filter((r) => r.status === status).length;
+  const byCategory = CATEGORIES.map((c) => {
+    const items = resources.filter((r) => r.category === c.id);
+    return { ...c, total: items.length, done: items.filter((r) => r.status === 'completed').length };
+  }).filter((c) => c.total);
+  const biggest = Math.max(...byCategory.map((c) => c.total));
+
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-        <div className="max-w-7xl mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <Button variant="ghost" onClick={() => navigate('/')}>
-                <ArrowLeft className="w-5 h-5" />
-              </Button>
-              <div>
-                <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Dashboard</h1>
-                <p className="text-sm text-gray-600 dark:text-gray-400">
-                  Your learning analytics and insights
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="text-sm text-gray-600 dark:text-gray-400">Date Range:</label>
-              <select
-                value={dateRange}
-                onChange={(e) => setDateRange(e.target.value)}
-                className="input text-sm"
-              >
-                <option value="7">Last 7 days</option>
-                <option value="30">Last 30 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="365">Last year</option>
-              </select>
+    <Page title="Progress">
+      <dl className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {[['Completed', count('completed')], ['In progress', count('in_progress')], ['Notes', data.notes], ['Current streak', plural(streak, 'day')]].map(([name, value]) => (
+          <div key={name} className="card p-5"><dt className="hint">{name}</dt><dd className="mt-1 text-3xl font-bold">{value}</dd></div>
+        ))}
+      </dl>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="card p-5">
+          <h2 className="section-title mb-4">Your activity</h2>
+          <Heatmap counts={counts} />
+        </section>
+        <GoalsManager />
+
+        <section className="card p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="section-title">Added and completed each week</h2>
+            <div className="flex gap-4 text-sm text-gray-600 dark:text-gray-300">
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: ADDED }} />Added</span>
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: COMPLETED }} />Completed</span>
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* Stats Cards */}
-      <div className="max-w-7xl mx-auto px-6 py-8">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-          <div className="card p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Total Resources</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-gray-100 mt-2">
-                  {stats.total}
-                </p>
-              </div>
-              <BookOpen className="w-12 h-12 text-primary-500 opacity-20" />
-            </div>
-          </div>
-
-          <div className="card p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">In Progress</p>
-                <p className="text-3xl font-bold text-blue-600 dark:text-blue-400 mt-2">
-                  {stats.inProgress}
-                </p>
-              </div>
-              <Clock className="w-12 h-12 text-blue-500 opacity-20" />
-            </div>
-          </div>
-
-          <div className="card p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Completed</p>
-                <p className="text-3xl font-bold text-green-600 dark:text-green-400 mt-2">
-                  {stats.completed}
-                </p>
-              </div>
-              <CheckCircle className="w-12 h-12 text-green-500 opacity-20" />
-            </div>
-          </div>
-
-          <div className="card p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Current Streak</p>
-                <p className="text-3xl font-bold text-orange-600 dark:text-orange-400 mt-2">
-                  {streak} days
-                </p>
-              </div>
-              <TrendingUp className="w-12 h-12 text-orange-500 opacity-20" />
-            </div>
-          </div>
-        </div>
-
-        {/* Charts Row 1 */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          {/* Resources Over Time */}
-          <div className="card p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
-              Resources Over Time
-            </h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <LineChart data={timelineData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                <XAxis
-                  dataKey="date"
-                  stroke="#9ca3af"
-                  style={{ fontSize: '12px' }}
-                />
-                <YAxis stroke="#9ca3af" style={{ fontSize: '12px' }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1f2937',
-                    border: 'none',
-                    borderRadius: '8px',
-                    color: '#f3f4f6',
-                  }}
-                />
-                <Legend />
-                <Line
-                  type="monotone"
-                  dataKey="added"
-                  stroke="#6366f1"
-                  strokeWidth={2}
-                  name="Added"
-                />
-                <Line
-                  type="monotone"
-                  dataKey="completed"
-                  stroke="#10b981"
-                  strokeWidth={2}
-                  name="Completed"
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* Category Distribution */}
-          <div className="card p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
-              Category Distribution
-            </h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <PieChart>
-                <Pie
-                  data={categoryData}
-                  cx="50%"
-                  cy="50%"
-                  labelLine={false}
-                  label={({ name, percent }) => `${name}: ${(percent * 100).toFixed(0)}%`}
-                  outerRadius={100}
-                  fill="#8884d8"
-                  dataKey="value"
-                >
-                  {categoryData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1f2937',
-                    border: 'none',
-                    borderRadius: '8px',
-                    color: '#f3f4f6',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Charts Row 2 */}
-        <div className="grid grid-cols-1 gap-6">
-          {/* Completion Rate by Category */}
-          <div className="card p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
-              Completion Rate by Category
-            </h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={progressData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                <XAxis
-                  dataKey="category"
-                  stroke="#9ca3af"
-                  style={{ fontSize: '12px' }}
-                />
-                <YAxis stroke="#9ca3af" style={{ fontSize: '12px' }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1f2937',
-                    border: 'none',
-                    borderRadius: '8px',
-                    color: '#f3f4f6',
-                  }}
-                />
-                <Legend />
-                <Bar dataKey="completed" fill="#10b981" name="Completed" />
-                <Bar dataKey="total" fill="#6366f1" name="Total" />
+          <div className="h-56 text-xs text-gray-500 dark:text-gray-400">
+            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 480, height: 224 }}>
+              <BarChart data={weekly} barGap={2} margin={{ left: -24, right: 4, top: 4 }}>
+                <CartesianGrid vertical={false} stroke="currentColor" strokeOpacity={0.18} />
+                <XAxis dataKey="week" tick={{ fill: 'currentColor' }} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={16} />
+                <YAxis allowDecimals={false} tick={{ fill: 'currentColor' }} tickLine={false} axisLine={false} />
+                <Tooltip content={<WeekTooltip />} cursor={{ fill: 'currentColor', fillOpacity: 0.08 }} />
+                <Bar dataKey="added" name="Added" fill={ADDED} radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
+                <Bar dataKey="completed" name="Completed" fill={COMPLETED} radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </section>
 
-        {/* Recent Activity */}
-        <div className="card p-6 mt-6">
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4 flex items-center gap-2">
-            <Calendar className="w-5 h-5" />
-            Recent Activity
-          </h3>
-          <div className="space-y-2">
-            {resources
-              .slice()
-              .sort((a, b) => new Date(b.date_modified) - new Date(a.date_modified))
-              .slice(0, 10)
-              .map((resource) => (
-                <div
-                  key={resource.id}
-                  className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
-                  onClick={() => navigate(`/resource/${resource.id}`)}
-                >
-                  <div>
-                    <p className="font-medium text-gray-900 dark:text-gray-100">{resource.title}</p>
-                    <p className="text-sm text-gray-600 dark:text-gray-400">
-                      {resource.category} • {resource.status.replace('_', ' ')}
-                    </p>
-                  </div>
-                  <p className="text-sm text-gray-500 dark:text-gray-500">
-                    {new Date(resource.date_modified).toLocaleDateString()}
-                  </p>
+        <section className="card p-5">
+          <h2 className="section-title mb-4">By category</h2>
+          <ul className="space-y-4">
+            {byCategory.map(({ id, label, icon: Icon, total, done }) => (
+              <li key={id} title={`${label}: ${done} of ${total} completed`}>
+                <div className="mb-1.5 flex items-center gap-2 text-sm"><Icon className="h-4 w-4 text-gray-500 dark:text-gray-400" /><span className="font-medium">{label}</span><span className="ml-auto tabular-nums text-gray-500 dark:text-gray-400">{done} of {total} completed</span></div>
+                <div className="flex h-3 gap-0.5" style={{ width: `${Math.max(4, (total / biggest) * 100)}%` }}>
+                  {done > 0 && <span className="rounded" style={{ flex: done, backgroundColor: COMPLETED }} />}
+                  {total > done && <span className="rounded bg-gray-300 dark:bg-gray-600" style={{ flex: total - done }} />}
                 </div>
-              ))}
-          </div>
-        </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
-    </div>
+    </Page>
   );
 };
 

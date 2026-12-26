@@ -21,7 +21,7 @@ class FileWatcher {
       this.watchedFolders = watchedFoldersStr ? JSON.parse(watchedFoldersStr) : [];
 
       // Default to Downloads folder if none set
-      if (this.watchedFolders.length === 0) {
+      if (!watchedFoldersStr) {
         const downloadsPath = app.getPath('downloads');
         this.watchedFolders = [downloadsPath];
         await this.db.setSetting('watched_folders', JSON.stringify(this.watchedFolders));
@@ -32,6 +32,7 @@ class FileWatcher {
         ignored: /(^|[\/\\])\../, // ignore dotfiles
         persistent: true,
         ignoreInitial: true, // Don't trigger for existing files on start
+        depth: 0, // Downloads land at the top; scanning every subfolder froze the app
         awaitWriteFinish: {
           stabilityThreshold: 2000,
           pollInterval: 100
@@ -73,30 +74,25 @@ class FileWatcher {
       console.log('New file detected:', fileName);
 
       // Categorize by extension
-      let category = 'Other';
+      let category = 'other';
       let type = 'file';
 
       if (['.pdf'].includes(ext)) {
-        category = 'Course';
+        category = 'book';
         type = 'pdf';
       } else if (['.mp4', '.mkv', '.avi', '.mov'].includes(ext)) {
-        category = 'Video';
+        category = 'movie';
         type = 'video';
       } else if (['.epub', '.mobi'].includes(ext)) {
-        category = 'Book';
+        category = 'book';
         type = 'ebook';
       } else if (['.zip', '.rar', '.7z'].includes(ext)) {
-        category = 'Project';
+        category = 'other';
         type = 'archive';
       }
 
       // Check if resource already exists
-      const existingResources = this.db.getAllResources();
-      const exists = existingResources.some(r => 
-        r.source_path === filePath || r.title === fileName
-      );
-
-      if (exists) {
+      if (this.db.findBySource(filePath)) {
         console.log('Resource already exists:', fileName);
         return;
       }
@@ -139,8 +135,10 @@ class FileWatcher {
     await this.db.setSetting('watched_folders', JSON.stringify(folders));
     
     // Restart watcher with new folders
-    this.stopWatching();
-    this.startWatching();
+    if (this.isWatching) {
+      this.stopWatching();
+      await this.startWatching();
+    }
   }
 
   async setAutoImportTypes(types) {

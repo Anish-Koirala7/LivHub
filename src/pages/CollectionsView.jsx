@@ -1,310 +1,122 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Folder, Edit, Trash2, ArrowLeft } from 'lucide-react';
-import Button from '../components/Button';
+import { Folder, ListVideo, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import Menu from '../components/Menu';
+import Modal from '../components/Modal';
+import { EmptyState, Page } from '../components/Page';
+import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
-import ConfirmDialog from '../components/ConfirmDialog';
-import { EmptyCollections } from '../components/EmptyState';
-import { SkeletonList } from '../components/SkeletonLoader';
+import { plural } from '../utils/format';
+
+const COLORS = [
+  ['#1f977f', 'Green'], ['#3f7fc4', 'Blue'], ['#6d63c9', 'Violet'], ['#a24a78', 'Plum'],
+  ['#dc2626', 'Red'], ['#c2742c', 'Orange'], ['#a68a1f', 'Olive'], ['#64736e', 'Grey'],
+];
+
+export const CollectionForm = ({ collection, onClose, onSaved }) => {
+  const toast = useToast();
+  const [form, setForm] = useState({
+    name: collection?.name || '', description: collection?.description || '', color: collection?.color || COLORS[0][0],
+  });
+  const save = async (e) => {
+    e.preventDefault();
+    const data = { ...form, name: form.name.trim() };
+    if (!data.name) return;
+    try {
+      if (collection) await window.electronAPI.updateCollection(collection.id, data);
+      else await window.electronAPI.createCollection(data.name, data.description, data.color);
+      onSaved();
+      onClose();
+    } catch (error) {
+      console.error('Error saving collection:', error);
+      toast.error('The collection could not be saved');
+    }
+  };
+  return (
+    <Modal
+      title={collection ? 'Edit collection' : 'New collection'}
+      size="max-w-md"
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button form="collection-form" className="btn-primary" disabled={!form.name.trim()}>{collection ? 'Save changes' : 'Create collection'}</button>
+        </>
+      )}
+    >
+      <form id="collection-form" onSubmit={save} className="space-y-4">
+        <div><label className="label" htmlFor="c-name">Name</label><input id="c-name" autoFocus className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+        <div><label className="label" htmlFor="c-about">Description</label><textarea id="c-about" rows={2} className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
+        <fieldset>
+          <legend className="label">Colour</legend>
+          <div className="flex gap-2">
+            {COLORS.map(([value, name]) => (
+              <button key={value} type="button" title={name} aria-label={name} aria-pressed={form.color === value} onClick={() => setForm({ ...form, color: value })} className={`h-8 w-8 rounded-full ${form.color === value ? 'ring-2 ring-gray-900 ring-offset-2 dark:ring-white dark:ring-offset-gray-800' : ''}`} style={{ backgroundColor: value }} />
+            ))}
+          </div>
+        </fieldset>
+      </form>
+    </Modal>
+  );
+};
 
 const CollectionsView = () => {
   const navigate = useNavigate();
   const toast = useToast();
-  const [collections, setCollections] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [editingCollection, setEditingCollection] = useState(null);
-  const [confirmDelete, setConfirmDelete] = useState(null);
-  const [formData, setFormData] = useState({
-    name: '',
-    description: '',
-    color: '#6366f1',
-  });
-
-  const colorOptions = [
-    { value: '#6366f1', label: 'Indigo' },
-    { value: '#8b5cf6', label: 'Purple' },
-    { value: '#ec4899', label: 'Pink' },
-    { value: '#ef4444', label: 'Red' },
-    { value: '#f59e0b', label: 'Amber' },
-    { value: '#10b981', label: 'Green' },
-    { value: '#3b82f6', label: 'Blue' },
-    { value: '#06b6d4', label: 'Cyan' },
-  ];
-
-  // Handle Esc to go back to feed
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && !showCreateModal && !editingCollection) {
-        navigate('/');
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [navigate, showCreateModal, editingCollection]);
+  const { version, refresh, confirm, openImport } = useApp();
+  const [collections, setCollections] = useState(null);
+  const [editing, setEditing] = useState(null); // {} = new
 
   useEffect(() => {
-    loadCollections();
-  }, []);
-
-  const loadCollections = async () => {
-    setLoading(true);
-    try {
-      const data = await window.electronAPI.getAllCollections();
-      setCollections(data || []);
-    } catch (error) {
+    window.electronAPI.getAllCollections().then(setCollections).catch((error) => {
       console.error('Error loading collections:', error);
-    }
-    setLoading(false);
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      if (editingCollection) {
-        await window.electronAPI.updateCollection(editingCollection.id, formData);
-        toast.success('Collection updated successfully');
-      } else {
-        await window.electronAPI.createCollection(formData.name, formData.description, formData.color);
-        toast.success('Collection created successfully');
-      }
-      setShowCreateModal(false);
-      setEditingCollection(null);
-      setFormData({ name: '', description: '', color: '#6366f1' });
-      loadCollections();
-    } catch (error) {
-      console.error('Error saving collection:', error);
-      toast.error('Failed to save collection');
-    }
-  };
-
-  const handleEdit = (collection) => {
-    setEditingCollection(collection);
-    setFormData({
-      name: collection.name,
-      description: collection.description || '',
-      color: collection.color || '#6366f1',
+      setCollections([]);
     });
-    setShowCreateModal(true);
+  }, [version]);
+
+  const remove = async (collection) => {
+    const sure = await confirm({ title: 'Delete this collection?', message: `"${collection.name}" will be deleted. The resources in it stay in your library.`, action: 'Delete' });
+    if (!sure) return;
+    await window.electronAPI.deleteCollection(collection.id);
+    toast.success('Collection deleted');
+    refresh();
   };
 
-  const handleDelete = (id) => {
-    setConfirmDelete(id);
-  };
-
-  const confirmDeleteCollection = async () => {
-    try {
-      await window.electronAPI.deleteCollection(confirmDelete);
-      loadCollections();
-      toast.success('Collection deleted successfully');
-    } catch (error) {
-      console.error('Error deleting collection:', error);
-      toast.error('Failed to delete collection');
-    }
-  };
-
+  if (!collections) return null;
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-        <div className="max-w-7xl mx-auto px-6 py-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <button
-                onClick={() => navigate('/')}
-                className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div>
-                <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100">
-                  📂 Collections
-                </h1>
-                <p className="text-gray-600 dark:text-gray-400 mt-1">
-                  Organize your resources into custom playlists
-                </p>
-              </div>
-            </div>
-            <Button
-              onClick={() => {
-                setEditingCollection(null);
-                setFormData({ name: '', description: '', color: '#6366f1' });
-                setShowCreateModal(true);
-              }}
-              className="flex items-center gap-2"
-            >
-              <Plus className="w-5 h-5" />
-              New Collection
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      {/* Collections Grid */}
-      <main className="max-w-7xl mx-auto px-6 py-8">
-        {loading ? (
-          <div className="text-center py-12">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-500 mx-auto"></div>
-            <p className="mt-4 text-gray-600 dark:text-gray-400">Loading collections...</p>
-          </div>
-        ) : collections.length === 0 ? (
-          <div className="text-center py-12">
-            <Folder className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-            <h3 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
-              No collections yet
-            </h3>
-            <p className="text-gray-600 dark:text-gray-400 mb-6">
-              Create your first collection to organize your resources
-            </p>
-            <Button onClick={() => setShowCreateModal(true)}>
-              <Plus className="w-5 h-5 inline mr-2" />
-              Create Collection
-            </Button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {collections.map((collection) => (
-              <div
-                key={collection.id}
-                className="card p-6 cursor-pointer hover:-translate-y-1"
-                onClick={() => navigate(`/collection/${collection.id}`)}
-              >
-                <div className="flex items-start justify-between mb-4">
-                  <div 
-                    className="w-12 h-12 rounded-lg flex items-center justify-center"
-                    style={{ backgroundColor: collection.color + '20' }}
-                  >
-                    <Folder 
-                      className="w-6 h-6" 
-                      style={{ color: collection.color }}
-                    />
-                  </div>
-                  <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      onClick={() => handleEdit(collection)}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(collection.id)}
-                      className="p-2 hover:bg-red-100 dark:hover:bg-red-900 rounded-lg transition-colors text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-                <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">
-                  {collection.name}
-                </h3>
-                {collection.description && (
-                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4 line-clamp-2">
-                    {collection.description}
-                  </p>
-                )}
-                <div className="text-sm text-gray-500 dark:text-gray-400">
-                  {collection.resource_count || 0} resource{collection.resource_count !== 1 ? 's' : ''}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </main>
-
-      {/* Create/Edit Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full">
-            <div className="p-6 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                {editingCollection ? 'Edit Collection' : 'New Collection'}
-              </h2>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Collection Name *
-                </label>
-                <input
-                  type="text"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="e.g., Web Development Courses"
-                  className="input"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Description
-                </label>
-                <textarea
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="What's this collection about?"
-                  className="textarea"
-                  rows={3}
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Color
-                </label>
-                <div className="grid grid-cols-4 gap-2">
-                  {colorOptions.map((color) => (
-                    <button
-                      key={color.value}
-                      type="button"
-                      onClick={() => setFormData({ ...formData, color: color.value })}
-                      className={`h-12 rounded-lg border-2 transition-all ${
-                        formData.color === color.value
-                          ? 'border-gray-900 dark:border-white scale-110'
-                          : 'border-transparent'
-                      }`}
-                      style={{ backgroundColor: color.value }}
-                      title={color.label}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-4">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    setEditingCollection(null);
-                    setFormData({ name: '', description: '', color: '#6366f1' });
-                  }}
-                  className="flex-1"
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" className="flex-1">
-                  {editingCollection ? 'Update' : 'Create'}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+    <Page
+      title="Collections"
+      subtitle="Group resources into courses, topics or playlists"
+      actions={(
+        <>
+          <button className="btn-secondary" onClick={() => openImport('playlist')}><ListVideo className="h-4 w-4" />Import playlist</button>
+          <button className="btn-primary" onClick={() => setEditing({})}><Plus className="h-4 w-4" />New collection</button>
+        </>
       )}
-
-      {/* Confirm Delete Dialog */}
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={confirmDeleteCollection}
-        title="Delete Collection?"
-        message="This collection will be deleted, but resources inside will not be affected."
-        confirmText="Delete"
-        type="danger"
-      />
-    </div>
+    >
+      {collections.length === 0 ? (
+        <EmptyState icon={Folder} title="No collections yet" action={<button className="btn-primary" onClick={() => setEditing({})}>Create a collection</button>}>
+          Put everything for one course or topic together, whatever kind of resource it is.
+        </EmptyState>
+      ) : (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+          {collections.map((c) => (
+            <li key={c.id} className="card relative flex items-start gap-1 p-4 transition-shadow hover:shadow-lift">
+              <button className="flex min-w-0 flex-1 items-start gap-3 text-left" onClick={() => navigate(`/collection/${c.id}`)}>
+                <span className="rounded-lg p-2.5" style={{ backgroundColor: `${c.color}26`, color: c.color }}><Folder className="h-5 w-5" /></span>
+                <span className="min-w-0">
+                  <span className="line-clamp-2 font-semibold leading-snug">{c.name}</span>
+                  <span className="hint block">{plural(c.resource_count, 'resource')}</span>
+                  {c.description && !/^https?:/.test(c.description) && <span className="hint mt-1 line-clamp-2">{c.description}</span>}
+                </span>
+              </button>
+              <Menu label={`More actions for ${c.name}`} icon={MoreHorizontal} items={[{ label: 'Edit', icon: Pencil, onClick: () => setEditing(c) }, { label: 'Delete', icon: Trash2, danger: true, onClick: () => remove(c) }]} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing && <CollectionForm collection={editing.id ? editing : null} onClose={() => setEditing(null)} onSaved={refresh} />}
+    </Page>
   );
 };
 

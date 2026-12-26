@@ -52,6 +52,19 @@ turndown.addRule('taskItem', {
     return `- [${node.getAttribute('data-checked') === 'true' ? 'x' : ' '}] ${body}\n`;
   },
 });
+// A saved moment becomes a link when the source is a website: [12:30](https://…&t=750)
+turndown.addRule('moment', {
+  filter: (node) => node.nodeName === 'SPAN' && node.hasAttribute('data-moment'),
+  replacement: (content, node) => {
+    const url = node.getAttribute('data-url');
+    return url ? `[${node.textContent}](${url})` : `\`${node.textContent}\``;
+  },
+});
+// A link to another note, as other note apps write it
+turndown.addRule('noteLink', {
+  filter: (node) => node.nodeName === 'SPAN' && node.hasAttribute('data-note'),
+  replacement: (content, node) => `[[${node.textContent}]]`,
+});
 // The editor wraps cell text in <p>; Markdown table cells must stay on one line
 turndown.addRule('singleLineCell', {
   filter: ['th', 'td'],

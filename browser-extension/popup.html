@@ -2,243 +2,63 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Save to ResourceHub</title>
   <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
+    :root {
+      color-scheme: light dark;
+      --page: #f6f8f7; --field: #ffffff; --text: #161e1c; --muted: #64736e; --line: #c3ceca;
+      --accent: #147a67; --accent-hover: #136254; --error: #b91c1c; --tag: #d2f2e8;
     }
-    
-    body {
-      width: 380px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      background: #1a1a1a;
-      color: #e0e0e0;
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #161e1c; --field: #1f2927; --text: #edf1ef; --muted: #93a29d; --line: #4e5d58;
+        --error: #f87171; --tag: #12413a;
+      }
     }
-    
-    .header {
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      padding: 16px;
-      text-align: center;
-    }
-    
-    .header h1 {
-      font-size: 18px;
-      font-weight: 600;
-      color: white;
-    }
-    
-    .content {
-      padding: 16px;
-    }
-    
-    .status {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px;
-      background: #2a2a2a;
-      border-radius: 8px;
-      margin-bottom: 16px;
-      font-size: 13px;
-    }
-    
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #10b981;
-      animation: pulse 2s infinite;
-    }
-    
-    .status-dot.disconnected {
-      background: #ef4444;
-      animation: none;
-    }
-    
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.5; }
-    }
-    
-    .form-group {
-      margin-bottom: 16px;
-    }
-    
-    label {
-      display: block;
-      margin-bottom: 6px;
-      font-size: 13px;
-      font-weight: 500;
-      color: #a0a0a0;
-    }
-    
-    input, select, textarea {
-      width: 100%;
-      padding: 10px;
-      background: #2a2a2a;
-      border: 1px solid #3a3a3a;
-      border-radius: 6px;
-      color: #e0e0e0;
-      font-size: 13px;
-      font-family: inherit;
-      transition: border-color 0.2s;
-    }
-    
-    input:focus, select:focus, textarea:focus {
-      outline: none;
-      border-color: #667eea;
-    }
-    
-    textarea {
-      resize: vertical;
-      min-height: 60px;
-    }
-    
-    .tags-input {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      padding: 8px;
-      background: #2a2a2a;
-      border: 1px solid #3a3a3a;
-      border-radius: 6px;
-      min-height: 40px;
-    }
-    
-    .tag {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 8px;
-      background: #667eea;
-      color: white;
-      border-radius: 4px;
-      font-size: 12px;
-    }
-    
-    .tag-remove {
-      cursor: pointer;
-      font-weight: bold;
-    }
-    
-    .btn {
-      width: 100%;
-      padding: 12px;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      color: white;
-      border: none;
-      border-radius: 6px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: transform 0.1s, opacity 0.2s;
-    }
-    
-    .btn:hover {
-      opacity: 0.9;
-    }
-    
-    .btn:active {
-      transform: scale(0.98);
-    }
-    
-    .btn:disabled {
-      background: #3a3a3a;
-      cursor: not-allowed;
-      opacity: 0.6;
-    }
-    
-    .message {
-      padding: 12px;
-      border-radius: 6px;
-      margin-top: 12px;
-      font-size: 13px;
-      text-align: center;
-    }
-    
-    .message.success {
-      background: #10b98133;
-      color: #10b981;
-      border: 1px solid #10b981;
-    }
-    
-    .message.error {
-      background: #ef444433;
-      color: #ef4444;
-      border: 1px solid #ef4444;
-    }
-    
-    .loading {
-      display: inline-block;
-      width: 16px;
-      height: 16px;
-      border: 2px solid #ffffff33;
-      border-top-color: white;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-    }
-    
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
+    * { box-sizing: border-box; }
+    body { width: 360px; margin: 0; padding: 16px; background: var(--page); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+    h1 { margin: 0 0 12px; font-size: 17px; }
+    label { display: block; margin: 12px 0 4px; font-weight: 600; font-size: 13px; }
+    input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: inherit; font: inherit; }
+    textarea { resize: vertical; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    #tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    #tags:empty { display: none; }
+    .tag { display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 99px; background: var(--tag); font-size: 13px; }
+    .tag button { border: 0; background: none; color: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+    #save { width: 100%; margin-top: 16px; padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    #save:hover { background: var(--accent-hover); }
+    #save:disabled { opacity: .5; cursor: default; }
+    #message { margin: 10px 0 0; color: var(--muted); }
+    #message.error { color: var(--error); }
+    #message:empty { display: none; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <h1>📚 Save to ResourceHub</h1>
-  </div>
-  
-  <div class="content">
-    <div class="status" id="status">
-      <div class="status-dot disconnected" id="statusDot"></div>
-      <span id="statusText">Checking connection...</span>
-    </div>
-    
-    <form id="saveForm">
-      <div class="form-group">
-        <label for="title">Title</label>
-        <input type="text" id="title" required placeholder="Resource title">
-      </div>
-      
-      <div class="form-group">
-        <label for="url">URL</label>
-        <input type="url" id="url" required placeholder="https://...">
-      </div>
-      
-      <div class="form-group">
-        <label for="category">Category</label>
-        <select id="category" required>
-          <option value="movie">Movies</option>
-          <option value="learning">Learning</option>
-          <option value="article">Articles</option>
-          <option value="book">Books</option>
-          <option value="other">Other</option>
-        </select>
-      </div>
-      
-      <div class="form-group">
-        <label for="description">Description (optional)</label>
-        <textarea id="description" placeholder="Brief description..."></textarea>
-      </div>
-      
-      <div class="form-group">
-        <label>Tags</label>
-        <div class="tags-input" id="tagsContainer">
-          <input type="text" id="tagInput" placeholder="Type and press Enter" style="flex: 1; border: none; background: transparent; padding: 4px;">
-        </div>
-      </div>
-      
-      <button type="submit" class="btn" id="saveBtn">
-        💾 Save to ResourceHub
-      </button>
-      
-      <div id="message"></div>
-    </form>
-  </div>
-  
+  <h1>Save to ResourceHub</h1>
+  <form id="form">
+    <label for="title">Title</label>
+    <input id="title" required>
+    <label for="url">Address</label>
+    <input id="url" type="url" required>
+    <label for="category">Category</label>
+    <select id="category">
+      <option value="">Choose for me</option>
+      <option value="learning">Learning</option>
+      <option value="movie">Movies</option>
+      <option value="book">Books</option>
+      <option value="article">Articles</option>
+      <option value="other">Other</option>
+    </select>
+    <label for="tag">Tags</label>
+    <input id="tag" placeholder="Type a tag and press Enter">
+    <div id="tags"></div>
+    <label for="description">Description</label>
+    <textarea id="description" rows="3"></textarea>
+    <button id="save" disabled>Save</button>
+    <p id="message" role="status"></p>
+  </form>
+  <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

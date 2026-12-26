@@ -27,11 +27,11 @@ class ThumbnailManager {
       return { valid: false, error: 'File does not exist' };
     }
 
-    // Check file size (max 2MB)
+    // Check file size (max 10MB)
     const stats = fs.statSync(filePath);
-    const maxSize = 2 * 1024 * 1024; // 2MB in bytes
+    const maxSize = 10 * 1024 * 1024;
     if (stats.size > maxSize) {
-      return { valid: false, error: 'File size exceeds 2MB limit' };
+      return { valid: false, error: 'File size is over the 10 MB limit' };
     }
 
     // Check file extension

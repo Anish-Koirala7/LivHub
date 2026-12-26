@@ -1,4 +1,11 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+/** Listen to a message from the main process. Returns a function that stops listening. */
+const listen = (channel) => (callback) => {
+  const handler = (event, data) => callback(data);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+};
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
@@ -49,11 +56,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopFileWatcher: () => ipcRenderer.invoke('fileWatcher:stop'),
   setWatchedFolders: (folders) => ipcRenderer.invoke('fileWatcher:setFolders', folders),
   setAutoImportTypes: (types) => ipcRenderer.invoke('fileWatcher:setTypes', types),
-  onFileDetected: (callback) => ipcRenderer.on('file-detected', (event, data) => callback(data)),
+  onFileDetected: listen('file-detected'),
+  onLibraryChanged: listen('library-changed'),
+  getPathForFile: (file) => webUtils.getPathForFile(file),
   
   // Notes
   getNotes: (filters) => ipcRenderer.invoke('notes:list', filters),
   getNote: (id) => ipcRenderer.invoke('notes:get', id),
+  getNoteByUid: (uid) => ipcRenderer.invoke('notes:getByUid', uid),
+  getBacklinks: (id) => ipcRenderer.invoke('notes:backlinks', id),
   createNote: (note) => ipcRenderer.invoke('notes:create', note),
   updateNote: (id, updates) => ipcRenderer.invoke('notes:update', id, updates),
   updateNoteSync: (id, updates) => ipcRenderer.sendSync('notes:updateSync', id, updates),
@@ -65,13 +76,44 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exportNote: (id) => ipcRenderer.invoke('notes:export', id),
   exportAllNotes: (resourceId) => ipcRenderer.invoke('notes:exportAll', resourceId),
   
+  // Highlights in PDFs and books
+  getHighlights: (resourceId) => ipcRenderer.invoke('highlights:list', resourceId),
+  searchHighlights: (query) => ipcRenderer.invoke('highlights:search', query),
+  addHighlight: (highlight) => ipcRenderer.invoke('highlights:add', highlight),
+  setHighlightColor: (uid, color) => ipcRenderer.invoke('highlights:setColor', uid, color),
+  deleteHighlight: (uid) => ipcRenderer.invoke('highlights:delete', uid),
+
+  // Text inside PDFs and photos
+  getUnindexedNotes: () => ipcRenderer.invoke('notes:unindexed'),
+  setNoteText: (id, text) => ipcRenderer.invoke('notes:setText', id, text),
+  readImageNote: (id) => ipcRenderer.invoke('notes:readImage', id),
+  recognizeText: (imageData) => ipcRenderer.invoke('ocr:recognize', imageData),
+  
+  // Resume, duplicates and activity
+  setResume: (id, resume) => ipcRenderer.invoke('resource:setResume', id, resume),
+  findBySource: (source) => ipcRenderer.invoke('resource:findBySource', source),
+  getActivity: () => ipcRenderer.invoke('db:getActivity'),
+  
+  // Bulk imports
+  readBookmarks: () => ipcRenderer.invoke('bookmarks:read'),
+  importBookmarks: (bookmarks) => ipcRenderer.invoke('bookmarks:import', bookmarks),
+  importPlaylist: (url) => ipcRenderer.invoke('playlist:import', url),
+  
+  // Backups
+  getBackupStatus: () => ipcRenderer.invoke('backup:status'),
+  backupNow: () => ipcRenderer.invoke('backup:now'),
+  setBackupFrequency: (frequency) => ipcRenderer.invoke('backup:setFrequency', frequency),
+  chooseBackupFolder: () => ipcRenderer.invoke('backup:chooseFolder'),
+  openBackupFolder: () => ipcRenderer.invoke('backup:openFolder'),
+  clearAllData: () => ipcRenderer.invoke('db:clearAll'),
+  
   // Settings
   getSetting: (key) => ipcRenderer.invoke('db:getSetting', key),
   setSetting: (key, value) => ipcRenderer.invoke('db:setSetting', key, value),
   
   // Export/Import
   exportData: () => ipcRenderer.invoke('db:exportData'),
-  importData: (data) => ipcRenderer.invoke('db:importData', data),
+  importData: () => ipcRenderer.invoke('db:importData'),
   
   // File operations
   openSource: (source) => ipcRenderer.invoke('resource:openSource', source),

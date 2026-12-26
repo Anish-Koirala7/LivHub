@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
@@ -13,8 +13,11 @@ import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import {
   Bold, Italic, Underline as UnderlineIcon, Strikethrough, Code, List, ListOrdered, ListChecks, Quote,
-  Code2, Link as LinkIcon, Image as ImageIcon, Table as TableIcon, Minus, Undo2, Redo2,
+  Code2, Link as LinkIcon, Image as ImageIcon, Table as TableIcon, Minus, Undo2, Redo2, Timer,
 } from 'lucide-react';
+import { Moment, NoteLink } from './editor/nodes';
+import { SuggestMenu, useSuggestMenu } from './editor/SuggestMenu';
+import { noteItems, slashItems } from './editor/suggestions';
 import { useToast } from '../context/ToastContext';
 
 const extensions = [
@@ -24,11 +27,13 @@ const extensions = [
   Image.configure({ inline: true, allowBase64: true }),
   TaskList,
   TaskItem.configure({ nested: true }),
+  Moment,
+  NoteLink,
   Table.configure({ resizable: false }),
   TableRow,
   TableHeader,
   TableCell,
-  Placeholder.configure({ placeholder: 'Start writing… paste or drop images anywhere.' }),
+  Placeholder.configure({ placeholder: ({ node }) => (node.type.name === 'heading' ? 'Heading' : 'Write, or press / for options') }),
 ];
 
 const ToolButton = ({ label, icon: Icon, active, ...props }) => (
@@ -52,8 +57,20 @@ const ToolButton = ({ label, icon: Icon, active, ...props }) => (
 
 const Divider = () => <span className="w-px h-5 mx-1 bg-gray-200 dark:bg-gray-700" />;
 
-const RichTextEditor = ({ initialContent, onChange }) => {
+/**
+ * moments: { capture?, jump } connects the editor to what is open beside it.
+ * note: the note being edited. onOpenNote: called with the uid of a clicked note link.
+ * api: ref filled with { noteId, insertQuotes }.
+ */
+const RichTextEditor = ({ note, initialContent, onChange, moments, onOpenNote, api }) => {
   const toast = useToast();
+  const live = useRef({});
+  const suggest = useSuggestMenu();
+  const [allExtensions] = useState(() => [
+    ...extensions,
+    suggest.extension('slashMenu', { char: '/', allowSpaces: true, items: (props) => slashItems(live)(props) }),
+    suggest.extension('noteMenu', { char: '[[', allowSpaces: true, allowedPrefixes: null, items: noteItems(live) }),
+  ]);
   const [linkUrl, setLinkUrl] = useState(null); // null = link box closed
 
   const insertImages = async (view, files, position) => {
@@ -76,8 +93,9 @@ const RichTextEditor = ({ initialContent, onChange }) => {
   const imagesIn = (transfer) => Array.from(transfer?.files || []).filter((f) => f.type.startsWith('image/'));
 
   const editor = useEditor({
-    extensions,
+    extensions: allExtensions,
     content: initialContent,
+    onBlur: suggest.hide,
     onUpdate: ({ editor }) => onChange({
       content: editor.getHTML(),
       plain_text: editor.getText({ blockSeparator: '\n' }),
@@ -99,7 +117,23 @@ const RichTextEditor = ({ initialContent, onChange }) => {
         insertImages(view, images, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
         return true;
       },
+      handleKeyDown: (view, event) => {
+        if (!(event.altKey && event.key.toLowerCase() === 't' && live.current.moments?.capture)) return false;
+        event.preventDefault();
+        live.current.insertMoment();
+        return true;
+      },
       handleClick: (view, position, event) => {
+        const moment = event.target.closest?.('[data-moment]');
+        if (moment) {
+          live.current.moments?.jump({ unit: moment.dataset.moment, value: moment.dataset.value, url: moment.dataset.url, highlight: moment.dataset.highlight });
+          return true;
+        }
+        const noteLink = event.target.closest?.('[data-note]');
+        if (noteLink) {
+          live.current.onOpenNote?.(noteLink.dataset.note);
+          return true;
+        }
         const link = event.target.closest?.('a[href]');
         if (!link) return false;
         if (!(event.ctrlKey || event.metaKey)) return false;
@@ -109,8 +143,50 @@ const RichTextEditor = ({ initialContent, onChange }) => {
     },
   });
 
+  // Add highlights at the end, each with a link back. Those already in the note are skipped.
+  useEffect(() => {
+    if (!api || !editor) return undefined;
+    api.current = {
+      noteId: note.id,
+      insertQuotes: (highlights) => {
+        const present = new Set();
+        editor.state.doc.descendants((node) => { if (node.attrs.highlight) present.add(node.attrs.highlight); });
+        const added = highlights.filter((h) => !present.has(h.uid));
+        if (!added.length) return 0;
+        const { doc } = editor.state;
+        const last = doc.lastChild;
+        const end = doc.content.size;
+        const emptyEnd = last?.type.name === 'paragraph' && last.childCount === 0;
+        editor.chain().insertContentAt(emptyEnd ? { from: end - last.nodeSize, to: end } : end, [
+          ...added.map((h) => ({
+            type: 'blockquote',
+            content: [{
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: `${h.text} ` },
+                { type: 'moment', attrs: { unit: h.unit, value: String(h.value), url: null, highlight: h.uid, label: h.label } },
+              ],
+            }],
+          })),
+          { type: 'paragraph' },
+        ]).focus('end').run();
+        return added.length;
+      },
+    };
+    return () => { api.current = null; };
+  }, [api, editor, note.id]);
+
   if (!editor) return null;
   const run = () => editor.chain().focus();
+
+  const insertMoment = async () => {
+    const moment = await moments.capture();
+    if (!moment) {
+      toast.info('There is no video or page to link to right now');
+      return;
+    }
+    run().insertContent([{ type: 'moment', attrs: { url: null, ...moment, value: String(moment.value) } }, { type: 'text', text: ' ' }]).run();
+  };
 
   const pickImage = () => {
     const input = document.createElement('input');
@@ -120,6 +196,20 @@ const RichTextEditor = ({ initialContent, onChange }) => {
     input.onchange = () => insertImages(editor.view, Array.from(input.files));
     input.click();
   };
+
+  const openLink = () => setLinkUrl(editor.getAttributes('link').href || '');
+
+  const createLinked = async (title, insert) => {
+    try {
+      const id = await window.electronAPI.createNote({ title, resource_id: note.resource_id });
+      insert(await window.electronAPI.getNote(id));
+    } catch (error) {
+      console.error('Error creating note:', error);
+      toast.error('Could not create that note');
+    }
+  };
+
+  live.current = { moments, insertMoment, pickImage, openLink, createLinked, onOpenNote, noteId: note.id };
 
   const applyLink = (e) => {
     e.preventDefault();
@@ -137,6 +227,12 @@ const RichTextEditor = ({ initialContent, onChange }) => {
   return (
     <div className="flex flex-col flex-1 min-h-0">
       <div className="flex flex-wrap items-center gap-0.5 px-3 py-1.5 border-b border-gray-200 dark:border-gray-700">
+        {moments?.capture && (
+          <>
+            <ToolButton label="Link to this moment or page (Alt+T)" icon={Timer} onClick={insertMoment} />
+            <Divider />
+          </>
+        )}
         <select
           aria-label="Text style"
           value={heading}
@@ -168,7 +264,7 @@ const RichTextEditor = ({ initialContent, onChange }) => {
           label="Link (Ctrl+click a link to open it)"
           icon={LinkIcon}
           active={editor.isActive('link')}
-          onClick={() => setLinkUrl(linkUrl === null ? editor.getAttributes('link').href || '' : null)}
+          onClick={() => (linkUrl === null ? openLink() : setLinkUrl(null))}
         />
         <ToolButton label="Image" icon={ImageIcon} onClick={pickImage} />
         <ToolButton label="Table" icon={TableIcon} active={editor.isActive('table')} onClick={() => run().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} disabled={editor.isActive('table')} />
@@ -189,7 +285,7 @@ const RichTextEditor = ({ initialContent, onChange }) => {
             aria-label="Link address"
             className="input !py-1 text-sm"
           />
-          <button type="submit" className="btn-primary !py-1 text-sm">Apply</button>
+          <button type="submit" className="btn-primary !py-1">Apply</button>
         </form>
       )}
 
@@ -203,6 +299,7 @@ const RichTextEditor = ({ initialContent, onChange }) => {
         </div>
       )}
 
+      {suggest.menu && <SuggestMenu menu={suggest.menu} activate={suggest.activate} />}
       <EditorContent editor={editor} className="flex-1 min-h-0 overflow-y-auto flex flex-col" />
     </div>
   );

@@ -8,6 +8,7 @@ const { Readable } = require('stream');
 const { fileURLToPath } = require('url');
 const { app, protocol, session, shell } = require('electron');
 
+const PDFJS_DIR = path.dirname(require.resolve('pdfjs-dist/package.json'));
 const WEB_PARTITION = 'persist:viewer';
 const isWebUrl = (url) => /^https?:\/\//i.test(url || '');
 
@@ -16,6 +17,7 @@ const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.ogv': 'video/ogg',
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp',
+  '.epub': 'application/epub+zip',
   '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
 };
 
@@ -31,8 +33,7 @@ function toLocalPath(source) {
   return /^file:/i.test(clean) ? fileURLToPath(clean) : clean;
 }
 
-function serveFile(file, request) {
-  const type = MIME[path.extname(file).toLowerCase()];
+function serveFile(file, request, type = MIME[path.extname(file).toLowerCase()]) {
   const stat = type && fs.statSync(file, { throwIfNoEntry: false });
   if (!stat || !stat.isFile()) return new Response('Not found', { status: 404 });
 
@@ -40,6 +41,7 @@ function serveFile(file, request) {
     'Content-Type': type,
     'Accept-Ranges': 'bytes',
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
     'X-Content-Type-Options': 'nosniff',
   };
   let start = 0;
@@ -66,7 +68,7 @@ function serveFile(file, request) {
   return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status, headers });
 }
 
-function setupFileProtocol(db, notesManager) {
+function setupFileProtocol(db, notesManager, thumbnailDir) {
   protocol.handle('rhfile', (request) => {
     try {
       const { host, pathname } = new URL(request.url);
@@ -75,6 +77,10 @@ function setupFileProtocol(db, notesManager) {
       if (host === 'asset') file = notesManager.filePath(key);
       else if (host === 'note') file = notesManager.filePath(db.getNoteById(Number(key))?.file_name);
       else if (host === 'resource') file = toLocalPath(db.getResourceById(Number(key))?.source_path);
+      else if (host === 'pdfjs' && /^(cmaps|standard_fonts|wasm|iccs)\/[\w.-]+$/.test(key)) {
+        // Character maps and fonts the PDF viewer loads when a document needs them
+        return serveFile(path.join(PDFJS_DIR, key), request, 'application/octet-stream');
+      } else if (host === 'thumbnail' && /^[\w-]+\.\w+$/.test(key)) file = path.join(thumbnailDir, key);
       return file ? serveFile(file, request) : new Response('Not found', { status: 404 });
     } catch (error) {
       console.error('rhfile error:', error);
@@ -139,4 +145,4 @@ async function openSource(source) {
   return error ? { success: false, error } : { success: true };
 }
 
-module.exports = { registerScheme, setupFileProtocol, setupEmbeddedBrowser, guardMainWindow, openSource };
+module.exports = { WEB_PARTITION, isWebUrl, registerScheme, setupFileProtocol, setupEmbeddedBrowser, guardMainWindow, openSource };

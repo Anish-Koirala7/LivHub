@@ -1,256 +1,94 @@
-const https = require('https');
-const http = require('http');
+// Finds a title, picture and description for a link.
+const { net } = require('electron');
 
-class MetadataFetcher {
-  /**
-   * Fetch metadata from a URL
-   * @param {string} url - The URL to fetch metadata from
-   * @returns {Promise<{title: string, thumbnail: string, description: string}>}
-   */
-  static async fetchMetadata(url) {
-    try {
-      // Detect platform and use specialized fetcher
-      if (url.includes('youtube.com') || url.includes('youtu.be')) {
-        return await this.fetchYouTubeMetadata(url);
-      } else if (url.includes('udemy.com')) {
-        return await this.fetchUdemyMetadata(url);
-      } else if (url.includes('imdb.com')) {
-        return await this.fetchIMDbMetadata(url);
-      } else {
-        // Generic OpenGraph metadata fetch
-        return await this.fetchOpenGraphMetadata(url);
-      }
-    } catch (error) {
-      console.error('Error fetching metadata:', error);
-      return {
-        title: this.extractTitleFromURL(url),
-        thumbnail: '',
-        description: '',
-      };
-    }
-  }
+const CATEGORIES = ['learning', 'movie', 'book', 'article', 'other'];
+const MAX_HTML = 1024 * 1024;
 
-  /**
-   * Extract title from URL as fallback
-   */
-  static extractTitleFromURL(url) {
-    try {
-      const urlObj = new URL(url);
-      const pathname = urlObj.pathname;
-      const lastPart = pathname.split('/').filter(p => p).pop() || urlObj.hostname;
-      return decodeURIComponent(lastPart)
-        .replace(/[-_]/g, ' ')
-        .replace(/\.[^.]+$/, '')
-        .trim();
-    } catch {
-      return 'Untitled Resource';
-    }
-  }
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', hellip: '…', mdash: '—', ndash: '–', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“' };
+const decode = (text) => text.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (match, code) => {
+  if (code[0] !== '#') return ENTITIES[code.toLowerCase()] ?? match;
+  const value = /^#x/i.test(code) ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+  return value > 0 && value <= 0x10ffff ? String.fromCodePoint(value) : match;
+}).replace(/\s+/g, ' ').trim();
 
-  /**
-   * Fetch YouTube video metadata
-   */
-  static async fetchYouTubeMetadata(url) {
-    try {
-      const videoId = this.extractYouTubeVideoId(url);
-      if (!videoId) throw new Error('Invalid YouTube URL');
+function youtubeId(url) {
+  return /(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/.exec(url)?.[1] || null;
+}
 
-      const html = await this.fetchHTML(`https://www.youtube.com/watch?v=${videoId}`);
-      
-      const title = this.extractMetaTag(html, 'name="title"') || 
-                   this.extractMetaTag(html, 'property="og:title"') ||
-                   'YouTube Video';
-      
-      const thumbnail = `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`;
-      
-      const description = this.extractMetaTag(html, 'name="description"') ||
-                         this.extractMetaTag(html, 'property="og:description"') ||
-                         '';
-
-      return { title, thumbnail, description };
-    } catch (error) {
-      console.error('YouTube metadata fetch failed:', error);
-      return {
-        title: 'YouTube Video',
-        thumbnail: '',
-        description: '',
-      };
-    }
-  }
-
-  /**
-   * Extract YouTube video ID from various URL formats
-   */
-  static extractYouTubeVideoId(url) {
-    const patterns = [
-      /(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/,
-      /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/,
-    ];
-
-    for (const pattern of patterns) {
-      const match = url.match(pattern);
-      if (match) return match[1];
-    }
-    return null;
-  }
-
-  /**
-   * Fetch Udemy course metadata
-   */
-  static async fetchUdemyMetadata(url) {
-    try {
-      const html = await this.fetchHTML(url);
-      
-      const title = this.extractMetaTag(html, 'property="og:title"') || 'Udemy Course';
-      const thumbnail = this.extractMetaTag(html, 'property="og:image"') || '';
-      const description = this.extractMetaTag(html, 'property="og:description"') || '';
-
-      return { title, thumbnail, description };
-    } catch (error) {
-      console.error('Udemy metadata fetch failed:', error);
-      return {
-        title: 'Udemy Course',
-        thumbnail: '',
-        description: '',
-      };
-    }
-  }
-
-  /**
-   * Fetch IMDb metadata
-   */
-  static async fetchIMDbMetadata(url) {
-    try {
-      const html = await this.fetchHTML(url);
-      
-      const title = this.extractMetaTag(html, 'property="og:title"') || 'IMDb Title';
-      const thumbnail = this.extractMetaTag(html, 'property="og:image"') || '';
-      const description = this.extractMetaTag(html, 'property="og:description"') || '';
-
-      return { title, thumbnail, description };
-    } catch (error) {
-      console.error('IMDb metadata fetch failed:', error);
-      return {
-        title: 'IMDb Title',
-        thumbnail: '',
-        description: '',
-      };
-    }
-  }
-
-  /**
-   * Fetch generic OpenGraph metadata
-   */
-  static async fetchOpenGraphMetadata(url) {
-    try {
-      const html = await this.fetchHTML(url);
-      
-      const title = this.extractMetaTag(html, 'property="og:title"') ||
-                   this.extractMetaTag(html, 'name="title"') ||
-                   this.extractTitleTag(html) ||
-                   this.extractTitleFromURL(url);
-      
-      const thumbnail = this.extractMetaTag(html, 'property="og:image"') ||
-                       this.extractMetaTag(html, 'name="image"') ||
-                       '';
-      
-      const description = this.extractMetaTag(html, 'property="og:description"') ||
-                         this.extractMetaTag(html, 'name="description"') ||
-                         '';
-
-      return { title, thumbnail, description };
-    } catch (error) {
-      console.error('Generic metadata fetch failed:', error);
-      return {
-        title: this.extractTitleFromURL(url),
-        thumbnail: '',
-        description: '',
-      };
-    }
-  }
-
-  /**
-   * Fetch HTML content from a URL
-   */
-  static fetchHTML(url) {
-    return new Promise((resolve, reject) => {
-      const urlObj = new URL(url);
-      const client = urlObj.protocol === 'https:' ? https : http;
-      
-      const options = {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        },
-        timeout: 10000,
-      };
-
-      const req = client.get(url, options, (res) => {
-        let data = '';
-
-        // Follow redirects
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return this.fetchHTML(res.headers.location).then(resolve).catch(reject);
-        }
-
-        if (res.statusCode !== 200) {
-          return reject(new Error(`HTTP ${res.statusCode}`));
-        }
-
-        res.on('data', (chunk) => {
-          data += chunk;
-          // Stop after getting enough data (first 50KB should have all meta tags)
-          if (data.length > 50000) {
-            req.destroy();
-            resolve(data);
-          }
-        });
-
-        res.on('end', () => resolve(data));
-      });
-
-      req.on('error', reject);
-      req.on('timeout', () => {
-        req.destroy();
-        reject(new Error('Request timeout'));
-      });
-    });
-  }
-
-  /**
-   * Extract content from meta tag
-   */
-  static extractMetaTag(html, attribute) {
-    const regex = new RegExp(`<meta\\s+${attribute}\\s+content=["']([^"']+)["']`, 'i');
-    const match = html.match(regex);
-    if (match) return this.decodeHTML(match[1]);
-
-    // Try reverse order (content first)
-    const regex2 = new RegExp(`<meta\\s+content=["']([^"']+)["']\\s+${attribute}`, 'i');
-    const match2 = html.match(regex2);
-    return match2 ? this.decodeHTML(match2[1]) : null;
-  }
-
-  /**
-   * Extract title from <title> tag
-   */
-  static extractTitleTag(html) {
-    const match = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    return match ? this.decodeHTML(match[1].trim()) : null;
-  }
-
-  /**
-   * Decode HTML entities
-   */
-  static decodeHTML(text) {
-    return text
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#039;/g, "'")
-      .replace(/&nbsp;/g, ' ')
-      .trim();
+function titleFromUrl(url) {
+  try {
+    const { pathname, hostname } = new URL(url);
+    const last = pathname.split('/').filter(Boolean).pop();
+    return (last ? decodeURIComponent(last).replace(/[-_]+/g, ' ').replace(/\.\w+$/, '').trim() : '') || hostname;
+  } catch {
+    return 'Untitled resource';
   }
 }
 
-module.exports = MetadataFetcher;
+async function fetchHtml(url) {
+  const response = await net.fetch(url, { signal: AbortSignal.timeout(10000), credentials: 'omit' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const charset = /charset=["']?([\w-]+)/i.exec(response.headers.get('content-type') || '')?.[1] || 'utf-8';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder(charset);
+  let html = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    html += decoder.decode(value, { stream: true });
+    if (html.length > MAX_HTML || /<\/head>/i.test(html)) { reader.cancel().catch(() => {}); break; }
+  }
+  return html;
+}
+
+/** All <meta> values by name or property, whatever order their attributes are in. */
+function readMeta(html) {
+  const meta = {};
+  for (const [tag] of html.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const attributes = {};
+    for (const m of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) attributes[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4];
+    const name = (attributes.property || attributes.name || '').toLowerCase();
+    if (name && attributes.content && !meta[name]) meta[name] = decode(attributes.content);
+  }
+  return meta;
+}
+
+async function findMetadata(url) {
+  const fallback = { title: titleFromUrl(url), thumbnail: '', description: '' };
+  if (!/^https?:\/\//i.test(url || '')) return fallback;
+  try {
+    const video = youtubeId(url);
+    if (video) {
+      const response = await net.fetch(
+        `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${video}`)}`,
+        { signal: AbortSignal.timeout(10000), credentials: 'omit' });
+      const thumbnail = `https://i.ytimg.com/vi/${video}/hqdefault.jpg`;
+      if (!response.ok) return { title: 'YouTube video', thumbnail, description: '' };
+      const data = await response.json();
+      return { title: data.title, thumbnail, description: data.author_name ? `By ${data.author_name}` : '' };
+    }
+    const html = await fetchHtml(url);
+    const meta = readMeta(html);
+    const image = meta['og:image'] || meta['twitter:image'] || '';
+    return {
+      title: meta['og:title'] || meta['twitter:title'] || decode(/<title[^>]*>([^<]+)<\/title>/i.exec(html)?.[1] || '') || fallback.title,
+      thumbnail: image ? new URL(image, url).href : '',
+      description: meta['og:description'] || meta.description || '',
+    };
+  } catch (error) {
+    console.error('Could not read page details:', error.message);
+    return fallback;
+  }
+}
+
+/** Pick a category from a link, unless a valid one was given. */
+function guessCategory(url, given) {
+  if (CATEGORIES.includes(given)) return given;
+  const address = (url || '').toLowerCase();
+  if (/udemy\.com|coursera\.org|edx\.org|linkedin\.com\/learning|pluralsight\.com|skillshare\.com|khanacademy\.org|freecodecamp\.org|youtube\.com|youtu\.be/.test(address)) return 'learning';
+  if (/netflix\.com|imdb\.com|primevideo\.com|vimeo\.com|twitch\.tv/.test(address)) return 'movie';
+  if (/goodreads\.com|\.(pdf|epub)([?#]|$)/.test(address)) return 'book';
+  return 'article';
+}
+
+module.exports = { findMetadata, guessCategory, youtubeId, CATEGORIES };

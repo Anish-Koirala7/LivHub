@@ -1,5 +1,1 @@
-<!-- Icon 16x16 -->
-<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
-  <rect width="16" height="16" rx="3" fill="#667eea"/>
-  <path d="M4 5h8M4 8h8M4 11h5" stroke="white" stroke-width="1.5" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="16" height="16"><rect width="128" height="128" rx="28" fill="#147a67"/><path d="M36 26h56a6 6 0 0 1 6 6v70L64 80 30 102V32a6 6 0 0 1 6-6z" fill="#fff"/></svg>

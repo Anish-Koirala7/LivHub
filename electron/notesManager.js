@@ -5,9 +5,12 @@ const path = require('path');
 const crypto = require('crypto');
 const { fileURLToPath, pathToFileURL } = require('url');
 const { BrowserWindow } = require('electron');
+const mammoth = require('mammoth');
 const formats = require('./noteFormats');
+const { extractZip } = require('./archive');
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'];
+const DOCUMENT_EXTS = ['.md', '.markdown', '.txt', '.html', '.htm', '.docx', '.pdf'];
 const ASSET_URL = /rhfile:\/\/asset\/([\w.-]+)/g;
 const isSafeName = (name) => typeof name === 'string' && /^[\w-]+\.\w+$/.test(name);
 
@@ -18,7 +21,7 @@ const PRINT_CSS = `
   code { font-family: Consolas, monospace; }
   blockquote { border-left: 3px solid #d1d5db; margin-left: 0; padding-left: 14px; color: #4b5563; }
   table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; }
-  th p, td p { margin: 0; }
+  th p, td p { margin: 0; } [data-note] { text-decoration: underline; }
   ul[data-type=taskList] { list-style: none; padding-left: 0; } ul[data-type=taskList] label { display: none; }
   li[data-type=taskItem]::before { content: "\\2610\\00a0"; } li[data-type=taskItem][data-checked=true]::before { content: "\\2611\\00a0"; }
   li[data-type=taskItem] > div, li[data-type=taskItem] > div > p:first-child { display: inline; }`;
@@ -60,13 +63,21 @@ class NotesManager {
     }
   }
 
+  removeAllFiles() {
+    for (const name of fs.readdirSync(this.dir)) fs.rmSync(path.join(this.dir, name), { force: true });
+  }
+
   // ---- Import ----
 
   /** Copy images that sit next to an imported document into the vault. */
   adoptLocalImages(html, baseDir) {
     return html.replace(/(<img\b[^>]*?\bsrc=")([^"]+)(")/gi, (match, before, src, after) => {
-      if (/^(https?|data|rhfile):/i.test(src)) return match;
+      if (/^(https?|rhfile):/i.test(src)) return match;
       try {
+        // Pictures inside Word files arrive as data; keep them out of the database
+        const embedded = /^data:image\/(\w+);base64,(.+)$/.exec(src);
+        if (embedded) return `${before}${this.storeImage(Buffer.from(embedded[2], 'base64'), embedded[1])}${after}`;
+        if (/^data:/i.test(src)) return match;
         const file = /^file:/i.test(src) ? fileURLToPath(src) : path.resolve(baseDir, decodeURIComponent(src));
         if (!IMAGE_EXTS.includes(path.extname(file).toLowerCase()) || !fs.existsSync(file)) return match;
         return `${before}rhfile://asset/${this.storeFile(file)}${after}`;
@@ -76,7 +87,7 @@ class NotesManager {
     });
   }
 
-  importFile(file, resourceId) {
+  async importFile(file, resourceId) {
     const ext = path.extname(file).toLowerCase();
     // Notion appends a 32 character id to every exported file name
     const name = path.basename(file, path.extname(file)).replace(/\s+[0-9a-f]{32}$/i, '') || 'Untitled';
@@ -98,6 +109,8 @@ class NotesManager {
       const raw = source();
       html = (raw.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? raw)
         .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '');
+    } else if (ext === '.docx') {
+      html = (await mammoth.convertToHtml({ path: file })).value;
     } else {
       throw new Error(`${ext || 'This file type'} is not supported`);
     }
@@ -113,12 +126,36 @@ class NotesManager {
     });
   }
 
-  importFiles(files, resourceId) {
+  /** A Notion export, or any zip of notes. */
+  async importZip(file, resourceId) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'resourcehub-import-'));
+    try {
+      await extractZip(file, temp);
+      const list = () => fs.readdirSync(temp, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath ?? entry.path, entry.name));
+      // Notion puts large exports in zips inside the zip
+      for (const inner of list().filter((f) => /\.zip$/i.test(f))) await extractZip(inner, path.dirname(inner));
+      const files = list().filter((f) => !f.includes('__MACOSX'));
+      const documents = files.filter((f) => DOCUMENT_EXTS.includes(path.extname(f).toLowerCase()));
+      // Pictures next to documents belong to them; a zip of only pictures is a set of notes
+      const items = documents.length ? documents : files.filter((f) => IMAGE_EXTS.includes(path.extname(f).toLowerCase()));
+      if (!items.length) throw new Error('no notes were found inside');
+      return await this.importFiles(items, resourceId);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  async importFiles(files, resourceId) {
     const imported = [];
     const failed = [];
     for (const file of files) {
       try {
-        imported.push(this.importFile(file, resourceId));
+        if (/\.zip$/i.test(file)) {
+          const result = await this.importZip(file, resourceId);
+          imported.push(...result.imported);
+          failed.push(...result.failed);
+        } else imported.push(await this.importFile(file, resourceId));
       } catch (error) {
         failed.push(`${path.basename(file)}: ${error.message}`);
       }
@@ -215,26 +252,6 @@ class NotesManager {
     return { path: root, count, failed };
   }
 
-  // ---- Backup: note files live in a folder beside the JSON file ----
-
-  static backupDir(jsonPath) {
-    return jsonPath.replace(/\.json$/i, '') + '-files';
-  }
-
-  backupFiles(jsonPath) {
-    if (fs.readdirSync(this.dir).length) {
-      fs.cpSync(this.dir, NotesManager.backupDir(jsonPath), { recursive: true });
-    }
-  }
-
-  restoreFiles(jsonPath) {
-    const source = NotesManager.backupDir(jsonPath);
-    if (!fs.existsSync(source)) return;
-    for (const name of fs.readdirSync(source)) {
-      const target = this.filePath(name);
-      if (target && !fs.existsSync(target)) fs.copyFileSync(path.join(source, name), target);
-    }
-  }
 }
 
 function safeFileName(name) {
@@ -250,4 +267,5 @@ function uniquePath(target) {
 }
 
 NotesManager.IMAGE_EXTS = IMAGE_EXTS;
+NotesManager.DOCUMENT_EXTS = DOCUMENT_EXTS;
 module.exports = NotesManager;
